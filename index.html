@@ -9,7 +9,7 @@
 @media (prefers-color-scheme:dark){:root{--bg:#101512;--card:#1c241f;--ink:#e8eee9;--mute:#98a69d;--go:#4fc79b;--onGo:#062015;--warn:#ffc266;--bad:#ff8a80}}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 system-ui,sans-serif}
 main{max-width:28rem;margin:auto;padding:.6rem}
-button,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid #8886;border-radius:.5rem;padding:.55rem;box-sizing:border-box}
+button,input,textarea,select{font:inherit;color:inherit;background:var(--card);border:1px solid #8886;border-radius:.5rem;padding:.55rem;box-sizing:border-box}
 input,textarea{width:100%;margin:.25rem 0}
 .row{display:flex;gap:.4rem;align-items:center;margin:.35rem 0}.row>.grow{flex:1;min-width:0}
 .wide{width:100%;margin:.3rem 0;text-align:left}
@@ -79,26 +79,36 @@ def run(message):
         elif op == "adjust":
             cf = R.set_adjustment(cf, a["sid"], a["c"], a["v"], "typed", m["now"])
         elif op == "setup":
-            def number(text):
+            def number(text, zero=False):
                 try:
                     n = float(text)
                 except (ValueError, TypeError):
-                    n = 0
-                if not 0 < n < 1000:
-                    raise ValueError("Use numbers above 0.")
+                    n = -1
+                if not (0 < n < 1000 or zero and n == 0):
+                    raise ValueError("A weight must be 0 or more; “out of” must be above 0.")
                 return int(n) if n.is_integer() else n
             config = R.current_config(cf)
+            cos = []
+            for cid, *chosen in a["cos"]:
+                chosen = list(dict.fromkeys(x for x in chosen if x))
+                if not chosen:
+                    raise ValueError(f"Pick a PO for {cid}.")
+                cos.append(dict(next((c for c in config["cos"] if c["id"] == cid), {"id": cid}), pos=chosen))
+            config["cos"] = cos
             for c in config["components"]:
                 for p in c["parts"]:
-                    counts, out = a["values"][c["id"]][p["id"]]
-                    p["max"] = number(counts)
+                    weight, out, co = a["values"][c["id"]][p["id"]]
+                    p["max"] = number(weight, True)
                     p.pop("raw_max", None)
-                    if out and number(out) != p["max"]:
+                    if c["id"] not in ("mid", "final") and out and number(out) != p["max"]:
                         p["raw_max"] = number(out)
-                        if c["id"] not in ("mid", "final"):
-                            p["round_up"] = True
+                        p["round_up"] = True
+                    if co or "co" in p:
+                        p["co"] = co or None
+                if c["id"] not in ("misc", "mid", "final"):    # lab component maxima change by semester
+                    c["max"] = sum(p["max"] for p in c["parts"])
             try:
-                cf = R.add_config_version(cf, config, "Counts and out of changed")
+                cf = R.add_config_version(cf, config, "Setup changed")
             except Exception as problem:
                 raise ValueError(str(problem))
         current = m["sheet"]
@@ -135,6 +145,7 @@ onmessage = async ({data}) => {
 
 <script>
 const $ = s => document.querySelector(s);
+const cep = t => String(t).replace(/\bGA\b/g, "CEP");
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => "&#" + c.charCodeAt(0) + ";");
 let db, sheets = [], sheet = null, cf = null, view = "home", comp = 0, si = 0, sel = null, buf = "";
 let result = null, ready = false, busy = false, queue = [], note = "", preview = null, inflight = null;
@@ -151,10 +162,14 @@ const journal = () => { if (sheet) localStorage.setItem(key(), JSON.stringify(qu
 const config = () => cf.config_versions.at(-1).config;
 const student = () => cf.students[si];
 const boxes = () => config().components[comp].parts.flatMap(p => Array.from({length: p.boxes || 1}, (_, b) =>
-  ({p: p.id, b, many: (p.boxes || 1) > 1, label: p.id + ((p.boxes || 1) > 1 ? "." + (b + 1) : ""), max: p.box_max ?? p.raw_max ?? p.max})))
+  ({p: p.id, b, many: (p.boxes || 1) > 1, label: cep(p.id) + ((p.boxes || 1) > 1 ? "." + (b + 1) : ""), max: p.box_max ?? p.raw_max ?? p.max})))
   .concat({adj: true, label: "adjust"});
 
 let restore = null, draft = null;
+const collect = () => {
+  for (const el of document.querySelectorAll("[data-f]")) draft.values[el.dataset.c][el.dataset.p][el.dataset.f] = el.value.trim();
+  for (const el of document.querySelectorAll("[data-j]")) draft.cos[el.dataset.r][el.dataset.j] = el.value;
+};
 const unsaved = () => queue.some(j => ["entry", "adjust", "students", "setup"].includes(j.op));
 const bare = x => x && typeof x === "object" ? Object.keys(x).sort().filter(k => k !== "at" && k !== "source").map(k => [k, bare(x[k])]) : x;
 function summary(text) {
@@ -194,7 +209,7 @@ worker.onmessage = async ({data}) => {
       }
       busy = false; render(); return pump();
     }
-    if (out.refused) note = (job.a.sid ? job.a.sid + " " + (job.a.p || "") + ": " : "") + out.refused;
+    if (out.refused) note = cep((job.a.sid ? job.a.sid + " " + (job.a.p || "") + ": " : "") + out.refused);
     else if (out.text) {
       if (job.op === "new") { sheet = {id: job.sheet, name: [job.a.code, job.a.batch, job.a.semester].join(" "), undo: []}; view = job.a.rows?.length ? "marks" : "students"; si = comp = 0; preview = null; }
       else if (job.inv) sheet.undo = sheet.undo.concat(job.inv).slice(-20);
@@ -255,11 +270,22 @@ function render() {
   if (view === "list") app.innerHTML = `<div class="row"><button data-act="marks">Back</button><span class="grow mute">${cf.students.length} students</span></div>` +
     cf.students.map((s, i) => (i && extra(s) && !extra(cf.students[i - 1]) ? '<hr class="gap">' : "") +
       `<button class="wide" data-act="jump" data-i="${i}">${esc(s.id)}<br><span class="mute">${esc(s.name)}</span></button>`).join("");
-  if (view === "setup") app.innerHTML = `<div class="row"><button data-act="marks">Back</button><span class="grow"></span><button class="go" data-act="apply">Save</button></div><p class="bad" id="status"></p><p class="mute">Leave “out of” empty when it is the same as “counts”.</p>` +
-    config().components.map(c => `<p><b>${esc(c.name || c.label || c.id)}</b> <span class="mute">counts add to ${c.max}</span></p>` + c.parts.map(p => {
-      const v = draft?.[c.id]?.[p.id] ?? [p.max, p.raw_max ?? ""];
-      return `<div class="row"><b class="grow">${esc(p.id === "GA" ? "CEP" : p.id)}</b>` + ["counts", "out of"].map((t, f) => `<label class="mute">${t} <input inputmode="decimal" style="width:4.5em" data-c="${esc(c.id)}" data-p="${esc(p.id)}" data-f="${f}" value="${esc(v[f])}"></label>`).join("") + `</div>`;
-    }).join("")).join("");
+  if (view === "setup") {
+    draft ??= {cos: config().cos.map(c => [c.id, c.pos[0] ?? "", c.pos[1] ?? "", c.pos[2] ?? ""]),
+      values: Object.fromEntries(config().components.map(c => [c.id, Object.fromEntries(c.parts.map(p => [p.id, [p.max, p.raw_max ?? "", p.co ?? ""]]))]))};
+    const list = (attrs, options, value, blank) => `<select ${attrs}><option value="">${blank}</option>${options.map(o => `<option${o === value ? " selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+    app.innerHTML = `<div class="row"><button data-act="marks">Back</button><span class="grow"></span><button class="go" data-act="apply">Save</button></div><p class="bad" id="status"></p><p><b>Course outcomes and their POs</b></p>` +
+      draft.cos.map((r, n) => `<div class="row"><b class="grow">${esc(r[0])}</b>${[1, 2, 3].map(j => list(`data-r="${n}" data-j="${j}" aria-label="${esc(r[0])} PO ${j}"`, config().po_framework.pos, r[j], j > 1 ? "+" : "PO")).join("")}</div>`).join("") +
+      `<button data-act="addco">+ CO</button><p class="mute">An item takes one CO or none; its PO follows. Empty “out of” means the same as the weight. With attendance ${config().attendance.max}, everything must total ${config().total_max}.</p>` +
+      config().components.map(c => {
+        const paper = c.id === "mid" || c.id === "final";
+        return `<p><b>${esc(c.name || c.label || c.id)}</b> ${paper || c.id === "misc" ? `<span class="mute">${paper ? "marks" : "weights"} add to ${c.max}</span>` : ""}</p>` + c.parts.map(p => {
+          const v = draft.values[c.id][p.id], at = `data-c="${esc(c.id)}" data-p="${esc(p.id)}"`;
+          return `<div class="row"><b class="grow">${esc(cep(p.id))}</b>` + (paper ? ["marks"] : ["weight", "out of"]).map((t, f) => `<label class="mute">${t} <input inputmode="decimal" style="width:3.6em" ${at} data-f="${f}" value="${esc(v[f])}"></label>`).join("") +
+            list(`${at} data-f="2" aria-label="CO of ${esc(cep(p.id))}"`, draft.cos.map(r => r[0]), v[2], "CO") + `</div>`;
+        }).join("");
+      }).join("");
+  }
   if (view === "marks") {
     const s = student(), cs = config().components, r = result?.components?.[cs[comp].id];
     const head = `<div class="row"><button data-act="home">Sheets</button><span class="grow mute" id="status"></span><button data-act="undo">Undo</button></div>
@@ -274,7 +300,7 @@ function render() {
         return `<button class="box${on ? " sel" : ""}" data-act="box" data-i="${i}"><small>${esc(x.label)}${x.adj ? "" : (x.many ? " · sum " : " /") + x.max}</small><b>${shown}</b></button>`;
       }).join("")}</div>
       <p><b>${r ? esc(cs[comp].name || cs[comp].label || cs[comp].id) + " " + (r.mark ?? "–") + " · Total " + (result.total ?? "–") : "Total …"}</b> <span class="${result?.total_state === "error" ? "bad" : "mute"}">${esc(result?.total_state)}</span>
-      ${(result?.issues || []).filter(i => i.code.startsWith("E")).map(i => `<br><span class="bad">${esc(i.message)}</span>`).join("")}</p>
+      ${(result?.issues || []).filter(i => i.code.startsWith("E")).map(i => `<br><span class="bad">${esc(cep(i.message))}</span>`).join("")}</p>
       <div class="pad">${["7","8","9","⌫","4","5","6","abs","1","2","3",".","−","0","Clear","Next"].map(k => `<button data-act="key" data-k="${k}"${k === "Next" ? ' class="go"' : ""}>${k}</button>`).join("")}</div>`;
   }
   status();
@@ -290,12 +316,15 @@ const acts = {
     pump(); look();
   },
   setup: () => { commit(); draft = null; note = ""; view = "setup"; },
+  addco: () => {
+    collect();
+    draft.cos.push(["CO" + (Math.max(0, ...draft.cos.map(r => Number(r[0].replace(/\D/g, "")))) + 1), "", "", ""]);
+  },
   apply: () => {
-    draft = {};
-    for (const el of document.querySelectorAll("[data-f]")) ((draft[el.dataset.c] ??= {})[el.dataset.p] ??= [])[el.dataset.f] = el.value.trim();
+    collect();
     if (unsaved()) { note = "Wait a few seconds, then tap Save."; return; }
     note = "";
-    add({op: "setup", a: {values: draft}, inv: {op: "file", text: sheet.text}});
+    add({op: "setup", a: structuredClone(draft), inv: {op: "file", text: sheet.text}});
   },
   drop: () => { restore = null; },
   restore: async () => {
