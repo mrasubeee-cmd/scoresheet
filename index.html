@@ -54,6 +54,12 @@ def run(message):
                 return json.dumps({"portal": portal(a["data"])})
             except Exception:
                 raise ValueError("That file could not be read as a portal .xls list.")
+        if op == "check":
+            try:
+                R.from_json(a["json"])
+            except Exception:
+                raise ValueError("That file is not a usable course backup.")
+            return json.dumps({"backup": a["json"]})
         if op in ("new", "open"):
             cf = current = None
         elif m["sheet"] != current:
@@ -118,12 +124,22 @@ const tx = (mode, fn) => new Promise((ok, no) => {
 const extra = s => !!s.status && !s.status.startsWith("Regular");
 const parse = text => { const file = JSON.parse(text); file.students.sort((a, b) => extra(a) - extra(b)); return file; };
 const key = () => "queue:" + sheet.id;
-const journal = () => { if (sheet) localStorage.setItem(key(), JSON.stringify(queue.filter(j => j.op !== "open" && j.op !== "view" && j.op !== "portal"))); };
+const journal = () => { if (sheet) localStorage.setItem(key(), JSON.stringify(queue.filter(j => j.op !== "open" && j.op !== "view" && j.op !== "portal" && j.op !== "check"))); };
 const config = () => cf.config_versions.at(-1).config;
 const student = () => cf.students[si];
 const boxes = () => config().components[comp].parts.flatMap(p => Array.from({length: p.boxes || 1}, (_, b) =>
   ({p: p.id, b, many: (p.boxes || 1) > 1, label: p.id + ((p.boxes || 1) > 1 ? "." + (b + 1) : ""), max: p.box_max ?? p.raw_max ?? p.max})))
   .concat({adj: true, label: "adjust"});
+
+let restore = null;
+const bare = x => x && typeof x === "object" ? Object.keys(x).sort().filter(k => k !== "at" && k !== "source").map(k => [k, bare(x[k])]) : x;
+function summary(text) {
+  const f = JSON.parse(text), name = [f.config_versions.at(-1).config.course.code, f.offering.batch, f.offering.semester].join(" ");
+  const twin = sheets.find(s => s.name === name), old = new Map((twin ? JSON.parse(twin.text).students : []).map(s => [s.id, JSON.stringify(bare(s))]));
+  const n = {new: 0, changed: 0, unchanged: 0};
+  for (const s of f.students) { n[!old.has(s.id) ? "new" : old.get(s.id) === JSON.stringify(bare(s)) ? "unchanged" : "changed"]++; old.delete(s.id); }
+  return {text, name, twin, n, only: old.size};
+}
 
 function stored(x) {
   const s = student(), c = config().components[comp].id;
@@ -144,6 +160,7 @@ worker.onmessage = async ({data}) => {
     const out = JSON.parse(data.out);
     if (out.refused && inflight.op === "open") { note = out.refused; busy = ready = false; return render(); }
     const job = queue.shift();
+    if (job.op === "check") { note = out.refused || ""; sheets = await tx("readonly", s => s.getAll()); restore = out.backup ? summary(out.backup) : null; busy = false; render(); return pump(); }
     if (job.op === "portal") {
       note = out.refused || "";
       if (out.portal) {
@@ -198,7 +215,7 @@ function status() {
 function render() {
   const app = $("#app"), bad = note ? `<p class="${/^(Undone|Reading)/.test(note) ? "mute" : "bad"}">${esc(note)}</p>` : "";
   if (view === "home") app.innerHTML = `<h2>Your sheets</h2>${bad}` + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}</button>`).join("") +
-    `<button class="wide go" data-act="new">New sheet</button><p class="mute">Trial version: do not enter real marks until restore is added.</p><p class="mute" id="status"></p>`;
+    `<button class="wide go" data-act="new">New sheet</button>` + (restore ? `<p><b>${esc(restore.name)}</b><br>New ${restore.n.new}, changed ${restore.n.changed}, unchanged ${restore.n.unchanged}, only on this phone ${restore.only}</p><p class="mute">${restore.twin ? "Compared with your sheet of the same name." : "No sheet here has this name."} Restoring adds a sheet and overwrites nothing.</p><div class="row"><button data-act="drop">Cancel</button><button class="go grow" data-act="restore">Restore</button></div>` : `<p>Restore a backup (.json)<input type="file" accept=".json"></p>`) + `<p class="mute" id="status"></p>`;
   if (view === "new") app.innerHTML = `<h2>New sheet</h2>${bad}<p>Fill from the portal file (.xls)<input type="file" accept=".xls"></p>` +
     (preview ? `<p><b>${preview.rows.length} students</b> found</p>` : "") + `<form id="form">` +
     [["code", "Course code, e.g. EEE313"], ["title", "Course title"], ["batch", "Batch"], ["semester", "Semester"], ["teacher", "Teacher"]]
@@ -234,13 +251,19 @@ function render() {
 }
 
 const acts = {
-  home: () => { if (view === "marks") commit(); if (saving()) return; view = "home"; load(); },
+  home: () => { if (view === "marks") commit(); if (saving()) return; view = "home"; note = ""; load(); },
   new: () => { if (saving()) return; preview = null; view = "new"; note = ""; sheet = cf = null; queue = []; },
   open: async i => {
     if (saving()) return;
-    sheet = sheets[i]; cf = parse(sheet.text); view = "marks"; si = comp = 0; note = "";
+    restore = null; sheet = await tx("readonly", s => s.get(sheets[i].id)); cf = parse(sheet.text); view = "marks"; si = comp = 0; note = "";
     queue = [{op: "open", a: {json: sheet.text}}, ...JSON.parse(localStorage.getItem(key()) || "[]")].map(j => ({...j, sheet: sheet.id}));
     pump(); look();
+  },
+  drop: () => { restore = null; },
+  restore: async () => {
+    const name = restore.twin ? `${restore.name} (restored ${new Date().toLocaleString("en-GB")})` : restore.name;
+    await tx("readwrite", s => s.put({id: crypto.randomUUID(), name, text: restore.text, undo: [], changed: Date.now()}));
+    restore = null; await load();
   },
   students: () => { commit(); preview = null; view = "students"; },
   marks: () => { view = "marks"; look(); },
@@ -291,6 +314,8 @@ const acts = {
   },
   backup: () => {
     commit();
+    if (queue.some(j => ["entry", "adjust", "students"].includes(j.op))) { note = "Wait until it says Saved, then tap Backup."; return; }
+    note = "";
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([sheet.text], {type: "application/json"}));
     link.download = sheet.name.replace(/\W+/g, "_") + "_" + new Date().toLocaleDateString("en-CA") + ".json";
@@ -306,6 +331,10 @@ $("#app").addEventListener("click", async e => {
   if (b.dataset.act !== "home") render();
 });
 $("#app").addEventListener("change", e => {
+  if (e.target.type === "file" && view === "home") {
+    const f = e.target.files[0];
+    return f && f.text().then(json => { note = ""; add({op: "check", a: {json}}); render(); });
+  }
   if (e.target.type === "file") {
     const file = e.target.files[0], reader = new FileReader();
     reader.onload = () => { note = "Reading the file…"; add({op: "portal", a: {data: reader.result.split(",")[1]}}); render(); };
