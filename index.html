@@ -78,6 +78,29 @@ def run(message):
             cf = R.set_entry(cf, a["sid"], a["c"], a["p"], a["b"], a["v"], "typed", m["now"])
         elif op == "adjust":
             cf = R.set_adjustment(cf, a["sid"], a["c"], a["v"], "typed", m["now"])
+        elif op == "setup":
+            def number(text):
+                try:
+                    n = float(text)
+                except (ValueError, TypeError):
+                    n = 0
+                if not 0 < n < 1000:
+                    raise ValueError("Use numbers above 0.")
+                return int(n) if n.is_integer() else n
+            config = R.current_config(cf)
+            for c in config["components"]:
+                for p in c["parts"]:
+                    counts, out = a["values"][c["id"]][p["id"]]
+                    p["max"] = number(counts)
+                    p.pop("raw_max", None)
+                    if out and number(out) != p["max"]:
+                        p["raw_max"] = number(out)
+                        if c["id"] not in ("mid", "final"):
+                            p["round_up"] = True
+            try:
+                cf = R.add_config_version(cf, config, "Counts and out of changed")
+            except Exception as problem:
+                raise ValueError(str(problem))
         current = m["sheet"]
         out = {} if op in ("open", "view") else {"text": R.to_json(cf)}
         if a.get("sid"):
@@ -131,7 +154,8 @@ const boxes = () => config().components[comp].parts.flatMap(p => Array.from({len
   ({p: p.id, b, many: (p.boxes || 1) > 1, label: p.id + ((p.boxes || 1) > 1 ? "." + (b + 1) : ""), max: p.box_max ?? p.raw_max ?? p.max})))
   .concat({adj: true, label: "adjust"});
 
-let restore = null;
+let restore = null, draft = null;
+const unsaved = () => queue.some(j => ["entry", "adjust", "students", "setup"].includes(j.op));
 const bare = x => x && typeof x === "object" ? Object.keys(x).sort().filter(k => k !== "at" && k !== "source").map(k => [k, bare(x[k])]) : x;
 function summary(text) {
   const f = JSON.parse(text), name = [f.config_versions.at(-1).config.course.code, f.offering.batch, f.offering.semester].join(" ");
@@ -174,15 +198,16 @@ worker.onmessage = async ({data}) => {
     else if (out.text) {
       if (job.op === "new") { sheet = {id: job.sheet, name: [job.a.code, job.a.batch, job.a.semester].join(" "), undo: []}; view = job.a.rows?.length ? "marks" : "students"; si = comp = 0; preview = null; }
       else if (job.inv) sheet.undo = sheet.undo.concat(job.inv).slice(-20);
+      if (job.op === "setup") { view = "marks"; draft = null; }
       sheet.text = out.text; cf = parse(out.text); sheet.changed = Date.now();
       await tx("readwrite", s => s.put(sheet));
       navigator.storage?.persist?.();
     }
     if (out.result && cf?.students[si]?.id === out.result.id) result = out.result;
-    journal(); if (job.op === "new" && view === "marks") look();
+    journal(); if ((job.op === "new" || job.op === "setup") && view === "marks") look();
     busy = false;
   }
-  pump(); if (view !== "new" && view !== "students") render(); else status();
+  pump(); if (!["new", "students", "setup"].includes(view)) render(); else status();
   if (view === "students" && !preview && !$("#paste")) render();
 };
 
@@ -209,7 +234,7 @@ function go(i) { commit(); si = (i + cf.students.length) % cf.students.length; l
 
 function status() {
   const el = $("#status");
-  if (el) el.textContent = view === "new" && note ? note : !ready ? "Starting Python, about 15 s. You can type." : queue.some(j => j.op !== "view") ? "Saving…" : "Saved";
+  if (el) el.textContent = (view === "new" || view === "setup") && note ? note : !ready ? "Starting Python, about 15 s. You can type." : queue.some(j => j.op !== "view") ? "Saving…" : "Saved";
 }
 
 function render() {
@@ -230,10 +255,15 @@ function render() {
   if (view === "list") app.innerHTML = `<div class="row"><button data-act="marks">Back</button><span class="grow mute">${cf.students.length} students</span></div>` +
     cf.students.map((s, i) => (i && extra(s) && !extra(cf.students[i - 1]) ? '<hr class="gap">' : "") +
       `<button class="wide" data-act="jump" data-i="${i}">${esc(s.id)}<br><span class="mute">${esc(s.name)}</span></button>`).join("");
+  if (view === "setup") app.innerHTML = `<div class="row"><button data-act="marks">Back</button><span class="grow"></span><button class="go" data-act="apply">Save</button></div><p class="bad" id="status"></p><p class="mute">Leave “out of” empty when it is the same as “counts”.</p>` +
+    config().components.map(c => `<p><b>${esc(c.name || c.label || c.id)}</b> <span class="mute">counts add to ${c.max}</span></p>` + c.parts.map(p => {
+      const v = draft?.[c.id]?.[p.id] ?? [p.max, p.raw_max ?? ""];
+      return `<div class="row"><b class="grow">${esc(p.id === "GA" ? "CEP" : p.id)}</b>` + ["counts", "out of"].map((t, f) => `<label class="mute">${t} <input inputmode="decimal" style="width:4.5em" data-c="${esc(c.id)}" data-p="${esc(p.id)}" data-f="${f}" value="${esc(v[f])}"></label>`).join("") + `</div>`;
+    }).join("")).join("");
   if (view === "marks") {
     const s = student(), cs = config().components, r = result?.components?.[cs[comp].id];
     const head = `<div class="row"><button data-act="home">Sheets</button><span class="grow mute" id="status"></span><button data-act="undo">Undo</button></div>
-      <div class="row"><button data-act="students">+ Students</button><button data-act="list">List</button><button data-act="backup">Backup</button><span class="grow mute">${esc(sheet.name)}</span></div>`;
+      <div class="row"><button data-act="students">+ Students</button><button data-act="list">List</button><button data-act="setup">Setup</button><button data-act="backup">Backup</button><span class="grow mute">${esc(sheet.name)}</span></div>`;
     if (!s) { app.innerHTML = head + "<p>No students yet.</p>"; return status(); }
     app.innerHTML = head + `<div class="row">${cs.map((c, i) => `<button class="grow${i === comp ? " on" : ""}" data-act="comp" data-i="${i}">${esc(c.name || c.label || c.id)}</button>`).join("")}</div>
       <div class="row${extra(s) ? " extra" : ""}"><button data-act="prev">‹</button><div class="grow"><b>${esc(s.id)}</b> <span class="mute">${si + 1}/${cf.students.length}</span><br>${esc(s.name)}<br><span class="mute">${esc(s.status)}</span></div><button data-act="next">›</button></div>
@@ -258,6 +288,14 @@ const acts = {
     restore = null; sheet = await tx("readonly", s => s.get(sheets[i].id)); cf = parse(sheet.text); view = "marks"; si = comp = 0; note = "";
     queue = [{op: "open", a: {json: sheet.text}}, ...JSON.parse(localStorage.getItem(key()) || "[]")].map(j => ({...j, sheet: sheet.id}));
     pump(); look();
+  },
+  setup: () => { commit(); draft = null; note = ""; view = "setup"; },
+  apply: () => {
+    draft = {};
+    for (const el of document.querySelectorAll("[data-f]")) ((draft[el.dataset.c] ??= {})[el.dataset.p] ??= [])[el.dataset.f] = el.value.trim();
+    if (unsaved()) { note = "Wait a few seconds, then tap Save."; return; }
+    note = "";
+    add({op: "setup", a: {values: draft}, inv: {op: "file", text: sheet.text}});
   },
   drop: () => { restore = null; },
   restore: async () => {
@@ -314,7 +352,7 @@ const acts = {
   },
   backup: () => {
     commit();
-    if (queue.some(j => ["entry", "adjust", "students"].includes(j.op))) { note = "Wait until it says Saved, then tap Backup."; return; }
+    if (unsaved()) { note = "Wait until it says Saved, then tap Backup."; return; }
     note = "";
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([sheet.text], {type: "application/json"}));
