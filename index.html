@@ -21,18 +21,22 @@ input,textarea{width:100%;margin:.25rem 0}
 .pad{display:grid;gap:.3rem;grid-template-columns:repeat(4,1fr);margin-top:.5rem}.pad button{padding:.75rem 0;font-size:1.2rem}
 #app.cls{max-width:none;height:100dvh;box-sizing:border-box;display:grid;gap:.3rem;padding:.4rem;grid-template:"t" auto "g" minmax(0,1fr) "k" auto/minmax(0,1fr)}
 .cls .top{grid-area:t}.cls .top .row{flex-wrap:wrap;margin:0 0 .25rem}.cls .top button{padding:.35rem .5rem}
-#grid{grid-area:g;overflow:auto;display:grid;align-content:start}
-#grid button{min-width:0;margin:1px;padding:.2rem 0;min-height:2.3rem;border-radius:.35rem;overflow:hidden;font-size:.9rem;scroll-margin-top:3.2rem}
-#grid .id{font-size:.75rem;line-height:1.15;overflow-wrap:anywhere}
+#grid{grid-area:g;overflow:auto;display:grid;align-content:start;scroll-snap-type:x mandatory;scroll-padding:3.6rem 0 0 6.5rem}
+#grid button{min-width:0;margin:1px;padding:.2rem 0;min-height:2.8rem;border-radius:.35rem;overflow:hidden;font-size:1.25rem;font-weight:600}
+#grid [data-act=cell]{scroll-snap-align:start}
+#grid .id{position:sticky;left:0;z-index:1;box-shadow:0 0 0 2px var(--bg);font-size:.75rem;font-weight:400;line-height:1.15;overflow-wrap:anywhere}
 .id small{display:block;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hd{position:sticky;top:0;z-index:1;background:var(--bg);padding:0 1px 3px;text-align:center;font-size:.75rem}
-.tab{background:color-mix(in srgb,var(--go) 18%,var(--card));border-radius:.35rem;padding:.15rem 0;font-weight:600;font-size:.85rem;overflow:hidden}
-.tab small{display:block;font-weight:400}.tab.on{background:var(--go);color:var(--onGo)}
+.hd{position:sticky;top:0;z-index:2;background:var(--bg);padding:0 1px 3px;text-align:center;font-size:.8rem}
+.hd.fix{left:0;z-index:3}.hd.fix+.hd.fix{left:3.4rem}
+.tab{background:color-mix(in srgb,var(--go) 18%,var(--card));border-radius:.35rem;padding:.15rem 0;font-weight:700;font-size:1rem;overflow:hidden}
+.tab small{display:block;font-weight:400;font-size:.8rem}.tab.on{background:var(--go);color:var(--onGo)}
 #grid .band,#grid .cur{background:color-mix(in srgb,var(--go) 16%,var(--card))}
 #grid .flag{border:2px solid var(--bad)}
-.mk{align-self:center;text-align:right;font-weight:600;font-size:.85rem}
+.mk{position:sticky;left:3.4rem;z-index:1;display:flex;align-items:center;justify-content:center;margin:1px;border-radius:.35rem;background:color-mix(in srgb,var(--go) 10%,var(--card));box-shadow:0 0 0 2px var(--bg);font-weight:700;font-size:1.1rem}
 .line{grid-column:1/-1;border-top:5px solid var(--ink);margin:.2rem 0}
-.keys{grid-area:k}.cls .pad{margin-top:.2rem}.cls .pad button{padding:.45rem 0;font-size:1.1rem}.pad .w{grid-column:span 2}.now{font-size:.85rem}
+.keys{grid-area:k}.cls .pad{margin-top:.2rem}.cls .pad button{padding:.45rem 0;font-size:1.1rem}.pad .w{grid-column:span 2}
+.now{display:flex;gap:.3rem;margin-top:.2rem}.now>div{display:flex;align-items:center;border:1px solid var(--mute);border-radius:.35rem;padding:.2rem .6rem;font-weight:700;font-size:1.1rem}
+.now .q{background:var(--go);border-color:var(--go);color:var(--onGo);font-size:1.3rem}.now .who{flex:1;min-width:0;font-weight:400;font-size:.85rem}
 @media (orientation:landscape){#app.cls{grid-template:"t k" auto "g k" minmax(0,1fr)/minmax(0,1fr) 14rem}.keys{align-self:start}}
 </style>
 </head>
@@ -374,11 +378,12 @@ function commit() {
 }
 function pick(i) { sel = boxes()[i]; sel.i = i; buf = String(stored(sel)); fresh = true; }
 function type(k, replace) {   // in the class list the first key replaces what is in the box
-  if (replace && fresh && k !== "⌫" && k !== "Clear") buf = "";
+  if (replace && fresh && !["⌫", "Clear", "0.5"].includes(k)) buf = "";
   fresh = false;
   if (k === "⌫") buf = buf === "abs" ? "" : buf.slice(0, -1);
   else if (k === "Clear") buf = "";
   else if (k === "abs") buf = "abs";
+  else if (k === "0.5") buf = buf === "" || buf === "abs" ? "0.5" : buf === "-" ? "-0.5" : buf.split(".")[0] + ".5";   // adds a half
   else buf = (buf === "abs" ? "" : buf) + (k === "−" ? "-" : k);
 }
 function columns() {   // the boxes shown in the class list: all of a component, or one misc item
@@ -398,15 +403,15 @@ function classView(bad) {
     const mark = !m ? "…" : cols.every(x => m.parts?.[x.p]?.state === "absent") ? '<span class="abs">abs</span>' : (cid === "misc" ? m.parts?.[sub]?.mark : m.mark) ?? "–";
     return (i && extra(s) && !extra(cf.students[i - 1]) ? '<div class="line"></div>' : "") +
       `<button class="id${i === si ? " cur" : ""}" data-act="jump" data-i="${i}">${esc(s.id)}<small>${esc(s.name)}</small></button>` +
-      cols.map((x, k) => { const on = i === si && k === at; return `<button class="${on ? "sel" : k === at ? "band" : ""}${flags[[s.id, cid, x.p, x.b]] ? " flag" : ""}" data-act="cell" data-i="${i}" data-k="${k}">${esc(on ? buf : stored(x, s))}</button>`; }).join("") +
-      `<span class="mk${r?.total_state === "error" ? " bad" : ""}">${mark}</span>`;
+      `<span class="mk${r?.total_state === "error" ? " bad" : ""}">${mark}</span>` +
+      cols.map((x, k) => { const on = i === si && k === at; return `<button class="${on ? "sel" : k === at ? "band" : ""}${flags[[s.id, cid, x.p, x.b]] ? " flag" : ""}" data-act="cell" data-i="${i}" data-k="${k}">${esc(on ? buf : stored(x, s))}</button>`; }).join("");
   }).join("");
   const x = cols[at], s = student();
   return `<div class="top"><div class="row"><button data-act="marks">Back</button>${cs.map((k, i) => `<button class="grow${i === comp ? " on" : ""}" data-act="ccomp" data-i="${i}">${esc(k.name || k.label || k.id)}</button>`).join("")}<button data-act="undo">Undo</button></div>` +
     (cid === "misc" ? `<div class="row">${c.parts.map((p, i) => `<button class="grow${p.id === sub ? " on" : ""}" data-act="sub" data-i="${i}">${esc(cep(p.id))}</button>`).join("")}</div>` : "") +
-    `<div class="mute" id="status"></div></div><div id="grid" style="grid-template-columns:3.4rem repeat(${cols.length},minmax(0,1fr)) 2.1rem"><div class="hd mute">ID</div>${heads}<div class="hd mute">Mark</div>${body}</div>` +
-    `<div class="keys">${bad}<div class="now">${x ? `<b>${esc(s.id)} ${esc(s.name)}</b>: ${esc(x.label)}, ${x.many ? "sum " + sum(x.p) : "max " + x.max}` : "Tap a box."}</div><div class="pad">` +
-    ["7","8","9","⌫","4","5","6","abs","1","2","3",".","−","0","Clear","Next ↓","Next →"].map(k => `<button data-act="ckey" data-k="${k}" class="${k.startsWith("Next") ? "go w" : k === "0" ? "w" : ""}">${k}</button>`).join("") + `</div></div>`;
+    `<div class="mute" id="status"></div></div><div id="grid" style="grid-template-columns:3.4rem 3.1rem repeat(${cols.length},${cols.length > 4 ? "calc((100% - 6.5rem) / 4)" : "minmax(0,1fr)"})"><div class="hd fix mute">ID</div><div class="hd fix"><div class="tab">${cid === "misc" ? "Mark" : "Total"}<small>${cid === "misc" ? c.parts.find(p => p.id === sub).max : c.max}</small></div></div>${heads}${body}</div>` +
+    `<div class="keys">${bad}<div class="now">${x ? `<div class="q">${esc(x.label)}</div><div>${x.many ? "sum " + sum(x.p) : "max " + x.max}</div><div class="who">${esc(s.id)} ${esc(s.name)}</div>` : `<div class="who">Tap a box.</div>`}</div><div class="pad">` +
+    ["7","8","9","⌫","4","5","6","abs","1","2","3","0.5","−","0","Clear","Next ↓","Next →"].map(k => `<button data-act="ckey" data-k="${k}" class="${k.startsWith("Next") ? "go w" : k === "0" ? "w" : ""}">${k}</button>`).join("") + `</div></div>`;
 }
 function go(i) { commit(); si = (i + cf.students.length) % cf.students.length; look(); }
 
@@ -417,7 +422,7 @@ function status() {
 
 function render() {
   const app = $("#app"), bad = note ? `<p class="${/^(Undone|Reading)/.test(note) ? "mute" : "bad"}">${esc(note)}</p>` : "";
-  const kept = $("#grid")?.scrollTop ?? 0;
+  const kept = [$("#grid")?.scrollTop ?? 0, $("#grid")?.scrollLeft ?? 0];
   app.className = view === "class" ? "cls" : "";
   if (view === "class") app.innerHTML = classView(bad);
   if (view === "home") app.innerHTML = `<h2>Your sheets</h2>${bad}` + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}</button>`).join("") +
@@ -460,13 +465,13 @@ function render() {
       }).join("")}</div>
       <p><b>${r ? esc(cs[comp].name || cs[comp].label || cs[comp].id) + " " + (r.mark ?? "–") + " · Total " + (result.total ?? "–") : "Total …"}</b> <span class="${result?.total_state === "error" ? "bad" : "mute"}">${esc(result?.total_state)}</span>
       ${(result?.issues || []).filter(i => i.code.startsWith("E")).map(i => `<br><span class="bad">${esc(cep(i.message))}</span>`).join("")}</p>
-      <div class="pad">${["7","8","9","⌫","4","5","6","abs","1","2","3",".","−","0","Clear","Next"].map(k => `<button data-act="key" data-k="${k}"${k === "Next" ? ' class="go"' : ""}>${k}</button>`).join("")}</div>`;
+      <div class="pad">${["7","8","9","⌫","4","5","6","abs","1","2","3","0.5","−","0","Clear","Next"].map(k => `<button data-act="key" data-k="${k}"${k === "Next" ? ' class="go"' : ""}>${k}</button>`).join("")}</div>`;
   }
   status();
   if (view === "class") {
-    const g = $("#grid"), here = si + ":" + sel?.i;
-    g.scrollTop = kept;
-    if (here !== lastAt) { lastAt = here; g.querySelector(".sel")?.scrollIntoView({block: "nearest"}); }
+    const g = $("#grid"), here = [comp, sub, si, sel?.i].join();
+    g.scrollTop = kept[0]; g.scrollLeft = kept[1];
+    if (here !== lastAt) { lastAt = here; g.querySelector(".sel")?.scrollIntoView({block: "nearest", inline: "nearest"}); }
   }
 }
 
@@ -479,7 +484,13 @@ const acts = {
     const cols = columns();
     let n = cols.findIndex(x => x.i === sel?.i);
     if (n < 0) { pick(cols[0].i); n = 0; }
-    if (k === "Next ↓") move(Math.min(si + 1, cf.students.length - 1), n);
+    if (k === "Next ↓") {   // at the last student: top of the next column, then of the next misc item
+      const c = config().components[comp], next = c.id === "misc" ? c.parts[c.parts.findIndex(p => p.id === sub) + 1] : null;
+      if (si + 1 < cf.students.length) move(si + 1, n);
+      else if (n + 1 < cols.length) move(0, n + 1);
+      else if (next) { commit(); sub = next.id; fromTop(); }
+      else move(si, n);
+    }
     else if (k === "Next →") n + 1 < cols.length ? move(si, n + 1) : si + 1 < cf.students.length ? move(si + 1, 0) : move(si, n);
     else type(k, true);
   },
