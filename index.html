@@ -19,6 +19,21 @@ input,textarea{width:100%;margin:.25rem 0}
 .box small,.mute{color:var(--mute)}.box b{font-size:1.25rem}
 .sel{outline:3px solid var(--go)}.gap{border:0;border-top:5px solid var(--ink);margin:1rem 0}.extra{border-top:5px solid var(--ink);padding-top:.4rem}.abs{color:var(--warn)}.bad{color:var(--bad)}
 .pad{display:grid;gap:.3rem;grid-template-columns:repeat(4,1fr);margin-top:.5rem}.pad button{padding:.75rem 0;font-size:1.2rem}
+#app.cls{max-width:none;height:100dvh;box-sizing:border-box;display:grid;gap:.3rem;padding:.4rem;grid-template:"t" auto "g" minmax(0,1fr) "k" auto/minmax(0,1fr)}
+.cls .top{grid-area:t}.cls .top .row{flex-wrap:wrap;margin:0 0 .25rem}.cls .top button{padding:.35rem .5rem}
+#grid{grid-area:g;overflow:auto;display:grid;align-content:start}
+#grid button{min-width:0;margin:1px;padding:.2rem 0;min-height:2.3rem;border-radius:.35rem;overflow:hidden;font-size:.9rem;scroll-margin-top:3.2rem}
+#grid .id{font-size:.75rem;line-height:1.15;overflow-wrap:anywhere}
+.id small{display:block;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hd{position:sticky;top:0;z-index:1;background:var(--bg);padding:0 1px 3px;text-align:center;font-size:.75rem}
+.tab{background:color-mix(in srgb,var(--go) 18%,var(--card));border-radius:.35rem;padding:.15rem 0;font-weight:600;font-size:.85rem;overflow:hidden}
+.tab small{display:block;font-weight:400}.tab.on{background:var(--go);color:var(--onGo)}
+#grid .band,#grid .cur{background:color-mix(in srgb,var(--go) 16%,var(--card))}
+#grid .flag{border:2px solid var(--bad)}
+.mk{align-self:center;text-align:right;font-weight:600;font-size:.85rem}
+.line{grid-column:1/-1;border-top:5px solid var(--ink);margin:.2rem 0}
+.keys{grid-area:k}.cls .pad{margin-top:.2rem}.cls .pad button{padding:.45rem 0;font-size:1.1rem}.pad .w{grid-column:span 2}.now{font-size:.85rem}
+@media (orientation:landscape){#app.cls{grid-template:"t k" auto "g k" minmax(0,1fr)/minmax(0,1fr) 14rem}.keys{align-self:start}}
 </style>
 </head>
 <body>
@@ -145,7 +160,9 @@ def run(message):
                 return json.dumps({"ask": ask})
             cf = new
         current = m["sheet"]
-        out = {} if op in ("open", "view") else {"text": R.to_json(cf)}
+        out = {} if op in ("open", "view", "class") else {"text": R.to_json(cf)}
+        if op == "class":
+            out["class"] = E.compute(R.current_config(cf), R.engine_records(cf, m["today"]))["students"]
         if a.get("sid"):
             out["result"] = R.live_result(cf, a["sid"], m["today"])
     except ValueError as problem:
@@ -182,7 +199,9 @@ const cep = t => String(t).replace(/\bGA\b/g, "CEP");
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => "&#" + c.charCodeAt(0) + ";");
 let db, sheets = [], sheet = null, cf = null, view = "home", comp = 0, si = 0, sel = null, buf = "";
 let result = null, ready = false, busy = false, queue = [], note = "", preview = null, inflight = null;
-const saving = () => busy || (ready && queue.some(j => j.op !== "view"));
+let rows = {}, flags = {}, sub = null, fresh = false, lastAt = "";
+const passive = j => j.op === "view" || j.op === "class";
+const saving = () => busy || (ready && queue.some(j => !passive(j)));
 
 const tx = (mode, fn) => new Promise((ok, no) => {
   const t = db.transaction("sheets", mode), r = fn(t.objectStore("sheets"));
@@ -191,7 +210,7 @@ const tx = (mode, fn) => new Promise((ok, no) => {
 const extra = s => !!s.status && !s.status.startsWith("Regular");
 const parse = text => { const file = JSON.parse(text); file.students.sort((a, b) => extra(a) - extra(b)); return file; };
 const key = () => "queue:" + sheet.id;
-const journal = () => { if (sheet) localStorage.setItem(key(), JSON.stringify(queue.filter(j => j.op !== "open" && j.op !== "view" && j.op !== "portal" && j.op !== "check"))); };
+const journal = () => { if (sheet) localStorage.setItem(key(), JSON.stringify(queue.filter(j => j.op !== "open" && !passive(j) && j.op !== "portal" && j.op !== "check"))); };
 const config = () => cf.config_versions.at(-1).config;
 const student = () => cf.students[si];
 const boxes = () => config().components[comp].parts.flatMap(p => Array.from({length: p.boxes || 1}, (_, b) =>
@@ -275,8 +294,8 @@ function summary(text) {
   return {text, name, twin, n, only: old.size};
 }
 
-function stored(x) {
-  const s = student(), c = config().components[comp].id;
+function stored(x, s = student()) {
+  const c = config().components[comp].id;
   const waiting = queue.findLast(j => j.a?.sid === s.id && j.a.c === c && (x.adj ? j.op === "adjust" : j.op === "entry" && j.a.p === x.p && j.a.b === x.b));
   if (waiting) return waiting.a.v;
   return (x.adj ? s.adjust[c] : s.entries[c]?.[x.p]?.[x.b])?.value ?? "";
@@ -310,6 +329,13 @@ worker.onmessage = async ({data}) => {
       }
       busy = false; render(); return pump();
     }
+    if (out.class) rows = Object.fromEntries(out.class.map(r => [r.id, r]));
+    if (out.refused && job.op === "entry") {
+      flags[[job.a.sid, job.a.c, job.a.p, job.a.b]] = true;
+      // the refused value must not stay on show as if it were the mark
+      if (sel && student().id === job.a.sid && config().components[comp].id === job.a.c && sel.p === job.a.p && sel.b === job.a.b) { buf = String(stored(sel)); fresh = true; }
+    }
+    if (out.result) rows[out.result.id] = out.result;
     if (out.refused) note = cep((job.a.sid ? job.a.sid + " " + (job.a.p || "") + ": " : "") + out.refused);
     else if (out.text) {
       if (job.op === "new") { sheet = {id: job.sheet, name: [job.a.code, job.a.batch, job.a.semester].join(" "), undo: []}; view = job.a.rows?.length ? "marks" : "students"; si = comp = 0; preview = null; }
@@ -342,19 +368,58 @@ function commit() {
   const x = sel, old = stored(x); sel = null;
   if (buf === String(old)) return;
   const a = {sid: student().id, c: config().components[comp].id, p: x.p, b: x.b, v: buf}, op = x.adj ? "adjust" : "entry";
+  delete flags[[a.sid, a.c, a.p, a.b]];
   note = "";
   add({op, a, inv: {op, a: {...a, v: old}}});
 }
-function pick(i) { sel = boxes()[i]; sel.i = i; buf = String(stored(sel)); }
+function pick(i) { sel = boxes()[i]; sel.i = i; buf = String(stored(sel)); fresh = true; }
+function type(k, replace) {   // in the class list the first key replaces what is in the box
+  if (replace && fresh && k !== "⌫" && k !== "Clear") buf = "";
+  fresh = false;
+  if (k === "⌫") buf = buf === "abs" ? "" : buf.slice(0, -1);
+  else if (k === "Clear") buf = "";
+  else if (k === "abs") buf = "abs";
+  else buf = (buf === "abs" ? "" : buf) + (k === "−" ? "-" : k);
+}
+function columns() {   // the boxes shown in the class list: all of a component, or one misc item
+  const c = config().components[comp];
+  if (c.id === "misc" && !c.parts.some(p => p.id === sub)) sub = c.parts[0].id;
+  return boxes().map((x, i) => Object.assign(x, {i})).filter(x => !x.adj && (c.id !== "misc" || x.p === sub));
+}
+function move(row, k) { commit(); si = row; pick(columns()[k].i); }
+const refresh = () => add({op: "class", a: {}});
+function fromTop() { si = 0; sel = null; refresh(); pick(columns()[0].i); }
+function classView(bad) {
+  const cs = config().components, c = cs[comp], cid = c.id, cols = columns(), at = cols.findIndex(x => x.i === sel?.i);
+  const sum = id => { const p = c.parts.find(q => q.id === id); return p.raw_max ?? p.max; };
+  const heads = cols.filter((x, k) => !k || cols[k - 1].p !== x.p).map(x => `<div class="hd" style="grid-column:span ${cols.filter(y => y.p === x.p).length}"><div class="tab${cols[at]?.p === x.p ? " on" : ""}">${esc(cep(x.p))}<small>${x.many ? "sum " + sum(x.p) : x.max}</small></div></div>`).join("");
+  const body = cf.students.map((s, i) => {
+    const r = rows[s.id], m = r?.components?.[cid];
+    const mark = !m ? "…" : cols.every(x => m.parts?.[x.p]?.state === "absent") ? '<span class="abs">abs</span>' : (cid === "misc" ? m.parts?.[sub]?.mark : m.mark) ?? "–";
+    return (i && extra(s) && !extra(cf.students[i - 1]) ? '<div class="line"></div>' : "") +
+      `<button class="id${i === si ? " cur" : ""}" data-act="jump" data-i="${i}">${esc(s.id)}<small>${esc(s.name)}</small></button>` +
+      cols.map((x, k) => { const on = i === si && k === at; return `<button class="${on ? "sel" : k === at ? "band" : ""}${flags[[s.id, cid, x.p, x.b]] ? " flag" : ""}" data-act="cell" data-i="${i}" data-k="${k}">${esc(on ? buf : stored(x, s))}</button>`; }).join("") +
+      `<span class="mk${r?.total_state === "error" ? " bad" : ""}">${mark}</span>`;
+  }).join("");
+  const x = cols[at], s = student();
+  return `<div class="top"><div class="row"><button data-act="marks">Back</button>${cs.map((k, i) => `<button class="grow${i === comp ? " on" : ""}" data-act="ccomp" data-i="${i}">${esc(k.name || k.label || k.id)}</button>`).join("")}<button data-act="undo">Undo</button></div>` +
+    (cid === "misc" ? `<div class="row">${c.parts.map((p, i) => `<button class="grow${p.id === sub ? " on" : ""}" data-act="sub" data-i="${i}">${esc(cep(p.id))}</button>`).join("")}</div>` : "") +
+    `<div class="mute" id="status"></div></div><div id="grid" style="grid-template-columns:3.4rem repeat(${cols.length},minmax(0,1fr)) 2.1rem"><div class="hd mute">ID</div>${heads}<div class="hd mute">Mark</div>${body}</div>` +
+    `<div class="keys">${bad}<div class="now">${x ? `<b>${esc(s.id)} ${esc(s.name)}</b>: ${esc(x.label)}, ${x.many ? "sum " + sum(x.p) : "max " + x.max}` : "Tap a box."}</div><div class="pad">` +
+    ["7","8","9","⌫","4","5","6","abs","1","2","3",".","−","0","Clear","Next ↓","Next →"].map(k => `<button data-act="ckey" data-k="${k}" class="${k.startsWith("Next") ? "go w" : k === "0" ? "w" : ""}">${k}</button>`).join("") + `</div></div>`;
+}
 function go(i) { commit(); si = (i + cf.students.length) % cf.students.length; look(); }
 
 function status() {
   const el = $("#status");
-  if (el) el.textContent = (view === "new" || view === "setup") && note ? note : !ready ? "Starting Python, about 15 s. You can type." : queue.some(j => j.op !== "view") ? "Saving…" : "Saved";
+  if (el) el.textContent = (view === "new" || view === "setup") && note ? note : !ready ? "Starting Python, about 15 s. You can type." : queue.some(j => !passive(j)) ? "Saving…" : "Saved";
 }
 
 function render() {
   const app = $("#app"), bad = note ? `<p class="${/^(Undone|Reading)/.test(note) ? "mute" : "bad"}">${esc(note)}</p>` : "";
+  const kept = $("#grid")?.scrollTop ?? 0;
+  app.className = view === "class" ? "cls" : "";
+  if (view === "class") app.innerHTML = classView(bad);
   if (view === "home") app.innerHTML = `<h2>Your sheets</h2>${bad}` + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}</button>`).join("") +
     `<button class="wide go" data-act="new">New sheet</button>` + (restore ? `<p><b>${esc(restore.name)}</b><br>New ${restore.n.new}, changed ${restore.n.changed}, unchanged ${restore.n.unchanged}, only on this phone ${restore.only}</p><p class="mute">${restore.twin ? "Compared with your sheet of the same name." : "No sheet here has this name."} Restoring adds a sheet and overwrites nothing.</p><div class="row"><button data-act="drop">Cancel</button><button class="go grow" data-act="restore">Restore</button></div>` : `<p>Restore a backup (.json)<input type="file" accept=".json"></p>`) + `<p class="mute" id="status"></p>`;
   if (view === "new") app.innerHTML = `<h2>New sheet</h2>${bad}<p>Fill from the portal file (.xls)<input type="file" accept=".xls"></p>` +
@@ -383,7 +448,7 @@ function render() {
   if (view === "marks") {
     const s = student(), cs = config().components, r = result?.components?.[cs[comp].id];
     const head = `<div class="row"><button data-act="home">Sheets</button><span class="grow mute" id="status"></span><button data-act="undo">Undo</button></div>
-      <div class="row"><button data-act="students">+ Students</button><button data-act="list">List</button><button data-act="setup">Setup</button><button data-act="backup">Backup</button><span class="grow mute">${esc(sheet.name)}</span></div>`;
+      <div class="row" style="flex-wrap:wrap"><button data-act="students">+ Students</button><button data-act="list">List</button><button data-act="class">Class marks</button><button data-act="setup">Setup</button><button data-act="backup">Backup</button><span class="grow mute">${esc(sheet.name)}</span></div>`;
     if (!s) { app.innerHTML = head + "<p>No students yet.</p>"; return status(); }
     app.innerHTML = head + `<div class="row">${cs.map((c, i) => `<button class="grow${i === comp ? " on" : ""}" data-act="comp" data-i="${i}">${esc(c.name || c.label || c.id)}</button>`).join("")}</div>
       <div class="row${extra(s) ? " extra" : ""}"><button data-act="prev">‹</button><div class="grow"><b>${esc(s.id)}</b> <span class="mute">${si + 1}/${cf.students.length}</span><br>${esc(s.name)}<br><span class="mute">${esc(s.status)}</span></div><button data-act="next">›</button></div>
@@ -398,14 +463,31 @@ function render() {
       <div class="pad">${["7","8","9","⌫","4","5","6","abs","1","2","3",".","−","0","Clear","Next"].map(k => `<button data-act="key" data-k="${k}"${k === "Next" ? ' class="go"' : ""}>${k}</button>`).join("")}</div>`;
   }
   status();
+  if (view === "class") {
+    const g = $("#grid"), here = si + ":" + sel?.i;
+    g.scrollTop = kept;
+    if (here !== lastAt) { lastAt = here; g.querySelector(".sel")?.scrollIntoView({block: "nearest"}); }
+  }
 }
 
 const acts = {
+  class: () => { commit(); if (!cf.students.length) return; view = "class"; rows = {}; lastAt = ""; refresh(); pick(columns()[0].i); },
+  ccomp: i => { commit(); comp = i; sub = null; fromTop(); },
+  sub: i => { commit(); sub = config().components[comp].parts[i].id; fromTop(); },
+  cell: (i, k) => move(i, Number(k)),
+  ckey: (i, k) => {
+    const cols = columns();
+    let n = cols.findIndex(x => x.i === sel?.i);
+    if (n < 0) { pick(cols[0].i); n = 0; }
+    if (k === "Next ↓") move(Math.min(si + 1, cf.students.length - 1), n);
+    else if (k === "Next →") n + 1 < cols.length ? move(si, n + 1) : si + 1 < cf.students.length ? move(si + 1, 0) : move(si, n);
+    else type(k, true);
+  },
   home: () => { if (view === "marks") commit(); if (saving()) return; view = "home"; note = ""; load(); },
   new: () => { if (saving()) return; preview = null; view = "new"; note = ""; sheet = cf = null; queue = []; },
   open: async i => {
     if (saving()) return;
-    restore = null; sheet = await tx("readonly", s => s.get(sheets[i].id)); cf = parse(sheet.text); view = "marks"; si = comp = 0; note = "";
+    restore = null; sheet = await tx("readonly", s => s.get(sheets[i].id)); cf = parse(sheet.text); view = "marks"; si = comp = 0; note = ""; rows = {}; flags = {}; sub = null;
     queue = [{op: "open", a: {json: sheet.text}}, ...JSON.parse(localStorage.getItem(key()) || "[]")].map(j => ({...j, sheet: sheet.id}));
     pump(); look();
   },
@@ -429,9 +511,9 @@ const acts = {
     restore = null; await load();
   },
   students: () => { commit(); preview = null; view = "students"; },
-  marks: () => { view = "marks"; look(); },
+  marks: () => { commit(); view = "marks"; look(); },
   list: () => { commit(); view = "list"; },
-  jump: i => { si = i; view = "marks"; look(); },
+  jump: i => { commit(); si = i; view = "marks"; look(); },
   preview: () => {
     const have = new Set(cf.students.map(s => s.id)), rows = [];
     let skipped = 0;
@@ -457,10 +539,7 @@ const acts = {
       const n = sel.i + 1, last = boxes().length - 1;
       commit();
       if (n < last) pick(n); else { go(si + 1); pick(0); }
-    } else if (k === "⌫") buf = buf === "abs" ? "" : buf.slice(0, -1);
-    else if (k === "Clear") buf = "";
-    else if (k === "abs") buf = "abs";
-    else buf = (buf === "abs" ? "" : buf) + (k === "−" ? "-" : k);
+    } else type(k);
   },
   undo: async () => {
     commit();
@@ -470,9 +549,15 @@ const acts = {
     if (u.op === "file") {
       sheet.text = u.text; cf = parse(u.text); si = 0; result = null;
       await tx("readwrite", s => s.put(sheet)); add({op: "open", a: {json: u.text}});
+      if (view === "class") refresh();
     } else {
       si = Math.max(0, cf.students.findIndex(s => s.id === u.a.sid));
       comp = config().components.findIndex(c => c.id === u.a.c); result = null; add(u);
+      if (view === "class") {
+        sub = u.a.p ?? sub;
+        const x = columns().find(x => x.p === u.a.p && x.b === u.a.b);
+        if (x) pick(x.i);
+      }
     }
   },
   backup: () => {
