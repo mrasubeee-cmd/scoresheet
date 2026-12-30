@@ -1,0 +1,204 @@
+{
+ "format": "obe-course-library",
+ "format_version": 1,
+ "entries": [
+  {
+   "name": "0713EEE461 Summer 2026",
+   "config": {
+    "schema_version": "2.0",
+    "config_id": "0713EEE461",
+    "config_version": 2,
+    "change_note": "Setup changed",
+    "course": {
+     "code": "0713EEE461",
+     "title": "Power System Operation and Control",
+     "type": "theory"
+    },
+    "po_framework": {
+     "id": "BAETE-ACC-MAN-02-v3.0",
+     "pos": [
+      "PO1",
+      "PO2",
+      "PO3",
+      "PO4",
+      "PO5",
+      "PO6",
+      "PO7",
+      "PO8",
+      "PO9",
+      "PO10",
+      "PO11",
+      "PO12"
+     ]
+    },
+    "cos": [
+     {
+      "id": "CO1",
+      "pos": [
+       "PO2"
+      ]
+     },
+     {
+      "id": "CO2",
+      "pos": [
+       "PO2"
+      ]
+     },
+     {
+      "id": "CO3",
+      "pos": [
+       "PO2"
+      ]
+     },
+     {
+      "id": "CO4",
+      "pos": [
+       "PO2"
+      ]
+     },
+     {
+      "id": "CO5",
+      "pos": [
+       "PO5"
+      ]
+     }
+    ],
+    "components": [
+     {
+      "id": "misc",
+      "name": "Misc. assessment",
+      "max": 25,
+      "adjustment": true,
+      "parts": [
+       {
+        "id": "GA",
+        "max": 25,
+        "boxes": 4,
+        "round_up": true,
+        "co": null
+       }
+      ]
+     },
+     {
+      "id": "mid",
+      "name": "Mid-term",
+      "max": 30,
+      "adjustment": true,
+      "parts": [
+       {
+        "id": "1a",
+        "max": 10,
+        "co": null
+       },
+       {
+        "id": "2a",
+        "max": 10,
+        "co": null
+       },
+       {
+        "id": "3a",
+        "max": 10,
+        "co": null
+       }
+      ],
+      "question_max": 10
+     },
+     {
+      "id": "final",
+      "name": "Term final",
+      "max": 40,
+      "adjustment": true,
+      "parts": [
+       {
+        "id": "1a",
+        "max": 6,
+        "co": "CO3"
+       },
+       {
+        "id": "1b",
+        "max": 4,
+        "co": "CO3"
+       },
+       {
+        "id": "2a",
+        "max": 3,
+        "co": "CO3"
+       },
+       {
+        "id": "2b",
+        "max": 7,
+        "co": "CO3"
+       },
+       {
+        "id": "3a",
+        "max": 3,
+        "co": "CO3"
+       },
+       {
+        "id": "3b",
+        "max": 7,
+        "co": "CO3"
+       },
+       {
+        "id": "4a",
+        "max": 3,
+        "co": "CO4"
+       },
+       {
+        "id": "4b",
+        "max": 3,
+        "co": "CO4"
+       },
+       {
+        "id": "4c",
+        "max": 4,
+        "co": "CO4"
+       }
+      ],
+      "question_max": 10
+     }
+    ],
+    "attendance": {
+     "max": 5,
+     "override_code": "X"
+    },
+    "total_max": 100,
+    "policies": {
+     "rounding": "up_at_each_step",
+     "blank": "absent_once_assessed",
+     "absent_words": [
+      "abs"
+     ],
+     "bad_entry": "reject",
+     "adjusted_mark": "limit_0_to_max",
+     "co_marks": "before_adjustment",
+     "attendance_without_marks": true
+    },
+    "attainment": {
+     "threshold": 0.5,
+     "denominator": "enrolled",
+     "nothing_assessed": "not_assessed"
+    },
+    "reports": [
+     {
+      "id": "partial60",
+      "title": "60% report",
+      "components": [
+       "misc",
+       "mid"
+      ],
+      "attendance": true,
+      "show_parts": [
+       "misc"
+      ]
+     }
+    ],
+    "based_on": {
+     "config_id": "0713EEE461",
+     "config_version": 1,
+     "sha256": "6f9c57e9b95d063abd2b7c7a5b16e4b3c4df4fcebce730def5eb18e9f912e7df"
+    }
+   }
+  }
+ ]
+}
