@@ -68,6 +68,7 @@ input,textarea{width:100%;margin:.25rem 0}
 <script type="text/python" id="bridge">
 import base64, io, json
 import obe_engine as E, obe_records as R
+from obe_engine.templates import config_id_from
 cf = current = None
 
 def portal(data):
@@ -83,6 +84,19 @@ def portal(data):
     students = [[r[sid], r[name], r[status]] for r in rows[top + 1:] if r[sid] and r[sl].replace(".", "", 1).isdigit()]
     keys = {"code": "Course Code", "title": "Course Title", "batch": "Section", "semester": "Semester", "teacher": "Course Teacher"}
     return dict({k: head.get(v, "") for k, v in keys.items()}, students=students)
+
+def copied(a):
+    """A new course file with another sheet's setup: no students, classes, dates or marks."""
+    old = None if a.get("config") else R.from_json(a["from"])
+    config = json.loads(a["config"]) if old is None else R.current_config(old)
+    was = config["course"]
+    kinds = E.suggest_template(a["code"]), E.suggest_template(was["code"])
+    if set(kinds) == {"theory", "lab"}:
+        raise ValueError(f"{a['code']} is a {kinds[0]} code, but that setup is from a {kinds[1]} course.")
+    if (a["code"], a["title"]) == (was["code"], was["title"]):
+        return R.new_course_file(config, a["batch"], a["semester"], a["teacher"] or (old and old["offering"]["teacher"]))
+    config = E.duplicate_config(config, config_id_from(a["code"]), a["code"], a["title"])
+    return R.new_course_file(config, a["batch"], a["semester"], a["teacher"])
 
 def impact(old, new, today):
     """What a Setup change does to stored marks; None when there are none."""
@@ -119,14 +133,17 @@ def run(message):
         elif m["sheet"] != current:
             raise ValueError("That sheet is not open. Reload the page.")
         if op == "new":
-            config = E.from_template(E.suggest_template(a["code"]), a["code"], a["title"])
-            for c in config["components"]:   # each group starts as one row holding everything
-                if c["id"] == "misc":
-                    c["parts"] = [dict(c["parts"][0], max=c["max"])]
-                elif c["id"] in ("mid", "final"):
-                    c["question_max"] = 10
-                    c["parts"] = [{"id": f"{q}a", "max": 10, "co": None} for q in range(1, c["max"] // 10 + 1)]
-            cf = R.new_course_file(config, a["batch"], a["semester"], a["teacher"])
+            if a.get("from"):
+                cf = copied(a)
+            else:
+                config = E.from_template(E.suggest_template(a["code"]), a["code"], a["title"])
+                for c in config["components"]:   # each group starts as one row holding everything
+                    if c["id"] == "misc":
+                        c["parts"] = [dict(c["parts"][0], max=c["max"])]
+                    elif c["id"] in ("mid", "final"):
+                        c["question_max"] = 10
+                        c["parts"] = [{"id": f"{q}a", "max": 10, "co": None} for q in range(1, c["max"] // 10 + 1)]
+                cf = R.new_course_file(config, a["batch"], a["semester"], a["teacher"])
             for row in a.get("rows", []):
                 cf = R.add_student(cf, *row)
         elif op == "open":
@@ -245,6 +262,7 @@ const $ = s => document.querySelector(s);
 const cep = t => String(t).replace(/\bGA\b/g, "CEP");
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => "&#" + c.charCodeAt(0) + ";");
 let db, sheets = [], sheet = null, cf = null, view = "home", comp = 0, si = 0, sel = null, buf = "";
+let form = {};   // the New sheet fields, kept across redraws
 let result = null, ready = false, busy = false, queue = [], note = "", preview = null, inflight = null;
 let rows = {}, flags = {}, sub = null, fresh = false, lastAt = "";
 const passive = j => j.op === "view" || j.op === "class" || j.op === "results";
@@ -373,6 +391,7 @@ worker.onmessage = async ({data}) => {
         const info = out.portal, have = new Set((view === "students" ? cf.students : []).map(s => s.id));
         const rows = info.students.filter(r => !have.has(r[0])).map(r => [r[0], r[1], (view === "students" && info.batch !== cf.offering.batch && r[2].startsWith("Regular") ? "Other batch: " : "") + r[2] + ", " + info.code]);
         preview = {info, rows, skipped: info.students.length - rows.length};
+        if (view === "new") for (const [k, v] of Object.entries(info)) if (k !== "students" && v) form[k] = v;
       }
       busy = false; render(); return pump();
     }
@@ -387,7 +406,7 @@ worker.onmessage = async ({data}) => {
     if (out.result) rows[out.result.id] = out.result;
     if (out.refused) note = cep((job.a.sid ? job.a.sid + " " + (job.a.p || "") + ": " : "") + out.refused);
     else if (out.text) {
-      if (job.op === "new") { sheet = {id: job.sheet, name: [job.a.code, job.a.batch, job.a.semester].join(" "), undo: []}; view = job.a.rows?.length ? "marks" : "students"; si = comp = 0; preview = null; }
+      if (job.op === "new") { sheet = {id: job.sheet, name: [job.a.code, job.a.batch, job.a.semester].join(" "), undo: []}; view = job.a.rows?.length ? "marks" : "students"; si = comp = 0; preview = null; if (job.a.from) note = "Setup copied from " + job.a.fromName + "."; }
       else if (job.inv) sheet.undo = sheet.undo.concat(job.inv === "file" ? {op: "file", text: sheet.text} : job.inv).slice(-20);
       if (job.op === "setup") { view = "marks"; draft = null; }
       sheet.text = out.text; cf = parse(out.text); sheet.changed = Date.now();
@@ -542,9 +561,10 @@ function detail(i, r) {
     `<br><button data-act="jump" data-i="${i}">Open marks</button>`;
 }
 function resView(bad) {
-  const top = `<div class="row"><button data-act="marks">Back</button><span class="grow mute" id="status"></span></div>${bad}`;
+  const top = `<div class="row"><button data-act="marks">Back</button><span class="grow mute" id="status"></span></div>${bad}<div class="row"><button class="grow${coTab ? "" : " on"}" data-act="tabm">Marks</button><button class="grow${coTab ? " on" : ""}" data-act="tabc">CO</button></div>`;
   if (!all) return top + "<p>Working out the results…</p>";
   const cs = config().components, by = Object.fromEntries(all.students.map(r => [r.id, r]));
+  if (coTab) return top + coView(by);
   const th = (t, v) => `<th>${esc(t)}<small>${v}${config().total_max === 100 ? "%" : ""}</small></th>`;
   const body = cf.students.map((s, i) => {
     const r = by[s.id];
@@ -563,22 +583,25 @@ function go(i) { commit(); si = (i + cf.students.length) % cf.students.length; l
 
 function status() {
   const el = $("#status");
+  if (el && view === "new") el.className = note && !note.startsWith("Reading") ? "bad" : "mute";
   if (el) el.textContent = (view === "new" || view === "setup") && note ? note : !ready ? "Starting Python, about 15 s. You can type." : queue.some(j => !passive(j)) ? "Saving…" : "Saved";
 }
 
 function render() {
-  const app = $("#app"), bad = note ? `<p class="${/^(Undone|Reading)/.test(note) ? "mute" : "bad"}">${esc(note)}</p>` : "";
+  const app = $("#app"), bad = note ? `<p class="${/^(Undone|Reading|Setup copied)/.test(note) ? "mute" : "bad"}">${esc(note)}</p>` : "";
   const kept = [$("#grid")?.scrollTop ?? 0, $("#grid")?.scrollLeft ?? 0];
   app.className = view === "class" || view === "att" ? "cls" : "";
   if (view === "att") app.innerHTML = attView(bad);
   if (view === "class") app.innerHTML = classView(bad);
   if (view === "results") app.innerHTML = resView(bad);
   if (view === "home") app.innerHTML = `<h2>Your sheets</h2>${bad}` + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}</button>`).join("") +
-    `<button class="wide go" data-act="new">New sheet</button>` + (restore ? `<p><b>${esc(restore.name)}</b><br>New ${restore.n.new}, changed ${restore.n.changed}, unchanged ${restore.n.unchanged}, only on this phone ${restore.only}</p><p class="mute">${restore.twin ? "Compared with your sheet of the same name." : "No sheet here has this name."} Restoring adds a sheet and overwrites nothing.</p><div class="row"><button data-act="drop">Cancel</button><button class="go grow" data-act="restore">Restore</button></div>` : `<p>Restore a backup (.json)<input type="file" accept=".json"></p>`) + `<p class="mute" id="status"></p>`;
-  if (view === "new") app.innerHTML = `<h2>New sheet</h2>${bad}<p>Fill from the portal file (.xls)<input type="file" accept=".xls"></p>` +
+    `<button class="wide go" data-act="new">New sheet</button>` + (local().length ? `<button class="wide" data-act="libout">Export library (${local().length} not on GitHub yet)</button>` : "") + (restore ? `<p><b>${esc(restore.name)}</b><br>New ${restore.n.new}, changed ${restore.n.changed}, unchanged ${restore.n.unchanged}, only on this phone ${restore.only}</p><p class="mute">${restore.twin ? "Compared with your sheet of the same name." : "No sheet here has this name."} Restoring adds a sheet and overwrites nothing.</p><div class="row"><button data-act="drop">Cancel</button><button class="go grow" data-act="restore">Restore</button></div>` : `<p>Restore a backup (.json)<input type="file" accept=".json"></p>`) + `<p class="mute" id="status"></p>`;
+  if (view === "new") app.innerHTML = `<h2>New sheet</h2>${bad}` +
+    (sheets.length || library().length ? `<p>Copy setup from<select id="from" class="wide"><option value="">None (standard layout)</option>${[...sheets].sort((x, y) => x.name.localeCompare(y.name)).map(o => `<option value="${esc(o.id)}"${o.id === form.from ? " selected" : ""}>${esc(o.name)}</option>`).join("")}<optgroup label="Course library">${library().map((e, i) => `<option value="lib:${i}"${"lib:" + i === form.from ? " selected" : ""}>${esc(e.name)}</option>`).join("")}</optgroup></select>${form.from ? '<span class="mute">COs, items and weights come over. Students, classes, dates and marks do not.</span>' : ""}</p>` : "") +
+    `<p>Fill from the portal file (.xls)<input type="file" accept=".xls"></p>` +
     (preview ? `<p><b>${preview.rows.length} students</b> found</p>` : "") + `<form id="form">` +
     [["code", "Course code, e.g. EEE313"], ["title", "Course title"], ["batch", "Batch"], ["semester", "Semester"], ["teacher", "Teacher"]]
-      .map(([n, t]) => `<input name="${n}" placeholder="${t}" value="${esc(preview?.info[n])}" required>`).join("") +
+      .map(([n, t]) => `<input name="${n}" placeholder="${t}" value="${esc(form[n])}" required>`).join("") +
     `<div class="row"><button type="button" data-act="home">Back</button><button class="go grow">${preview ? "Create with these students" : "Create"}</button></div></form><p class="mute" id="status"></p>`;
   if (view === "students") app.innerHTML = `<h2>Add students</h2>${bad}` + (preview ?
     `<p class="mute">${esc(preview.info ? preview.info.code + ", " + preview.info.batch : "")}</p><p>New: ${preview.rows.length}. Skipped (already listed): ${preview.skipped}.</p><p class="mute">${preview.rows.slice(0, 5).map(r => "ID: " + esc(r[0]) + " | name: " + esc(r[1])).join("<br>")}</p>
@@ -600,7 +623,7 @@ function render() {
   }
   if (view === "marks") {
     const s = student(), cs = config().components, r = result?.components?.[cs[comp].id];
-    const head = `<div class="row"><span class="grow mute" id="status"></span><button data-act="undo">Undo</button></div>
+    const head = libAsk() + `<div class="row"><span class="grow mute" id="status"></span><button data-act="undo">Undo</button></div>
       <div class="row" style="flex-wrap:wrap"><button data-act="students">+ Students</button><button data-act="list">List</button><button data-act="class">Class marks</button><button data-act="att">Attendance</button><button data-act="results">Results</button><button data-act="setup">Setup</button><button data-act="backup">Backup</button></div>`;
     if (!s) { app.innerHTML = bar() + head + "<p>No students yet.</p>"; return status(); }
     app.innerHTML = head + `<div class="row">${cs.map((c, i) => `<button class="grow${i === comp ? " on" : ""}" data-act="comp" data-i="${i}">${esc(c.name || c.label || c.id)}</button>`).join("")}</div>
@@ -679,7 +702,7 @@ const acts = {
     else type(k, true);
   },
   home: () => { commit(); if (saving()) return; view = "home"; note = ""; load(); },
-  new: () => { if (saving()) return; preview = null; view = "new"; note = ""; sheet = cf = null; queue = []; },
+  new: () => { if (saving()) return; preview = null; form = {}; view = "new"; note = ""; sheet = cf = null; queue = []; },
   open: async i => {
     if (saving()) return;
     restore = null; counted = {}; sheet = await tx("readonly", s => s.get(sheets[i].id)); cf = parse(sheet.text); view = "marks"; si = comp = 0; note = ""; rows = {}; flags = {}; sub = null;
@@ -764,6 +787,18 @@ const acts = {
       }
     }
   },
+  tabm: () => { coTab = false; },
+  tabc: () => { coTab = true; },
+  libup: () => put(libName()),
+  libnew: () => { let n = 2; while (library().some(e => e.name === `${libName()} (${n})`)) n++; put(`${libName()} (${n})`); },
+  libskip: () => localStorage.setItem("skip:" + sheet.id, canon(config())),
+  libout: async () => {
+    await loadLib();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([JSON.stringify({format: "obe-course-library", format_version: 1, entries: library()}, null, 1)], {type: "application/json"}));
+    link.download = "course_library.json";
+    link.click();
+  },
   backup: () => {
     commit();
     if (unsaved()) { note = "Wait until it says Saved, then tap Backup."; return; }
@@ -775,7 +810,39 @@ const acts = {
   }
 };
 
-async function load() { sheets = await tx("readonly", s => s.getAll()); render(); }
+let repo = [], coTab = false;
+const local = () => JSON.parse(localStorage.getItem("library") || "[]");
+const library = () => [...new Map([...repo, ...local()].map(e => [e.name, e])).values()];
+const canon = c => JSON.stringify([c.course, c.cos, c.components, c.attendance, c.attainment, c.total_max, c.policies, c.po_framework], (k, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
+const libName = () => config().course.code + " " + cf.offering.semester;
+const put = name => localStorage.setItem("library", JSON.stringify([...local().filter(e => e.name !== name), {name, config: config()}]));
+async function loadLib() {
+  try { const r = await fetch("course_library.json", {cache: "no-store"}); if (r.ok) { repo = (await r.json()).entries || []; localStorage.setItem("library", JSON.stringify(local().filter(e => !repo.some(o => o.name === e.name && canon(o.config) === canon(e.config))))); } } catch {}
+}
+function libAsk() {
+  const now = canon(config());
+  if (library().some(e => canon(e.config) === now) || localStorage.getItem("skip:" + sheet.id) === now) return "";
+  const had = library().some(e => e.name === libName());
+  return `<div>Course library: ${esc(libName())} ${had ? "has a different setup" : "is not saved yet"}.</div><div class="row"><button data-act="libup">${had ? "Update" : "Add"}</button>${had ? '<button data-act="libnew">Add as new</button>' : ""}<button data-act="libskip">Skip</button></div>`;
+}
+function coView(by) {
+  const co = Object.entries(all.class.co), mark = o => o.score == null ? "–" : `${o.score} <span class="${o.attained ? "" : "bad"}">${o.attained ? "Y" : "N"}</span>`;
+  return `<p class="mute">Y = at least ${config().attainment.threshold * 100}% of the CO. ~ provisional, ! problem.</p><div class="res"><table><tr><th>ID, name</th>${co.map(([n, o]) => `<th>${esc(n)}${o.state === "provisional" ? "~" : o.state === "error" ? "!" : ""}<small>${esc(o.pos.join(", "))}<br>/${o.max}</small></th>`).join("")}</tr>` +
+    cf.students.map((s, i) => by[s.id] ? `<tr${i && extra(s) && !extra(cf.students[i - 1]) ? ' class="sep"' : ""}><td>${who(s)}</td>${co.map(([n]) => `<td>${mark(by[s.id].co[n])}</td>`).join("")}</tr>` : "").join("") +
+    `<tr><td><b>Attained</b></td>${co.map(([, o]) => `<td><b>${o.percent == null ? "–" : o.percent + "%"}</b></td>`).join("")}</tr></table></div>`;
+}
+
+function copyFrom(id) {   // code and title come from the chosen sheet unless a portal file gave them
+  form.from = id; note = "";
+  const src = sheets.find(o => o.id === id), lib = id.startsWith("lib:") && library()[id.slice(4)];
+  if (src || lib) {
+    const f = src ? JSON.parse(src.text) : {offering: {}}, course = (lib ? lib.config : f.config_versions.at(-1).config).course, info = preview?.info ?? {};
+    Object.assign(form, {code: info.code || course.code, title: info.title || course.title, teacher: info.teacher || form.teacher || f.offering.teacher || ""});
+  }
+  render();
+}
+
+async function load() { sheets = await tx("readonly", s => s.getAll()); await loadLib(); render(); }
 $("#app").addEventListener("click", async e => {
   const b = e.target.closest("[data-act]");
   if (!b) return;
@@ -784,6 +851,7 @@ $("#app").addEventListener("click", async e => {
 });
 $("#app").addEventListener("change", e => {
   if (view === "setup") return changed(e.target);
+  if (e.target.id === "from") return copyFrom(e.target.value);
   if (e.target.type === "file" && view === "home") {
     const f = e.target.files[0];
     return f && f.text().then(json => { note = ""; add({op: "check", a: {json}}); render(); });
@@ -804,10 +872,14 @@ $("#app").addEventListener("change", e => {
   const n = cf.students.findIndex(s => s.id.endsWith(e.target.value.trim()));
   if (n >= 0) { go(n); render(); }
 });
+$("#app").addEventListener("input", e => { if (view === "new" && e.target.name) form[e.target.name] = e.target.value; });
 $("#app").addEventListener("submit", e => {
   e.preventDefault();
   if (queue.length) return;
-  add({op: "new", a: {...Object.fromEntries(new FormData(e.target)), rows: preview?.rows ?? []}});
+  const src = sheets.find(o => o.id === form.from), lib = form.from?.startsWith("lib:") && library()[form.from.slice(4)];
+  // a Setup change saved while Python was starting is not in the stored sheet yet
+  if (src && (localStorage.getItem("queue:" + src.id) || "").includes('"op":"setup"')) { note = "That sheet has an unsaved Setup change. Open it, wait for Saved, then copy."; return status(); }
+  add({op: "new", a: {...Object.fromEntries(new FormData(e.target)), rows: preview?.rows ?? [], ...(src && {from: src.text, fromName: src.name}), ...(lib && {from: "lib", fromName: "library " + lib.name, config: JSON.stringify(lib.config)})}});
   note = ""; status();
 });
 const open = blocked ? {} : indexedDB.open("scoresheet", 1);
