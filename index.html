@@ -43,6 +43,9 @@ input,textarea{width:100%;margin:.25rem 0}
 .days{display:grid;gap:.25rem;grid-template-columns:repeat(auto-fit,minmax(2.7rem,1fr))}.days button{padding:.25rem 0;min-height:2.8rem;font-size:.85rem}.days small{display:block}
 #grid{--n:4}@media (orientation:portrait){#grid{--n:3}}
 #grid .off{opacity:.3}
+.res{overflow-x:auto}.res table{width:100%;border-collapse:collapse;font-size:.88rem}.res th,.res td{padding:.5rem .1rem;border-bottom:1px solid #8886;text-align:right;white-space:nowrap;vertical-align:top}
+.res th small{display:block;font-weight:400;color:var(--mute)}.res th:first-child,.res td:first-child{position:sticky;left:0;background:var(--bg);text-align:left}
+.res td:first-child span{display:block;font-size:.75rem}.res td[colspan]{position:static;white-space:normal;text-align:left;background:var(--card)}.res tr.sep td{border-top:5px solid var(--ink)}
 #print{display:none}
 @page{size:A4 portrait;margin:8mm}
 @media print{body{margin:0;background:#fff}body.printing #app{display:none}.printing #print{display:block;color:#000;font:9pt/1.2 sans-serif}}
@@ -198,12 +201,15 @@ def run(message):
                 return json.dumps({"ask": ask})
             cf = new
         current = m["sheet"]
-        out = {} if op in ("open", "view", "class") else {"text": R.to_json(cf)}
+        out = {} if op in ("open", "view", "class", "results") else {"text": R.to_json(cf)}
         # a first tick (or the last one removed) changes how many classes count for everyone
         turned = op == "tick" and sum(s["attended"].get(a["d"], {}).get("value") is True for s in cf["students"]) == int(a["v"])
         if op in ("class", "session", "remove", "counts", "kind", "all") or turned:
             out["class"] = E.compute(R.current_config(cf), R.engine_records(cf, m["today"]))["students"]
         out["counted"] = R.counted(cf)
+        if op == "results":
+            full = E.compute(R.current_config(cf), R.engine_records(cf, m["today"]))
+            out["all"] = {k: full[k] for k in ("students", "class", "issues", "as_of")}
         if a.get("sid"):
             out["result"] = R.live_result(cf, a["sid"], m["today"])
     except ValueError as problem:
@@ -241,7 +247,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => "&#" + c.charCodeAt(0) 
 let db, sheets = [], sheet = null, cf = null, view = "home", comp = 0, si = 0, sel = null, buf = "";
 let result = null, ready = false, busy = false, queue = [], note = "", preview = null, inflight = null;
 let rows = {}, flags = {}, sub = null, fresh = false, lastAt = "";
-const passive = j => j.op === "view" || j.op === "class";
+const passive = j => j.op === "view" || j.op === "class" || j.op === "results";
 const saving = () => busy || (ready && queue.some(j => !passive(j)));
 
 const tx = (mode, fn) => new Promise((ok, no) => {
@@ -371,6 +377,7 @@ worker.onmessage = async ({data}) => {
       busy = false; render(); return pump();
     }
     if (out.counted) counted = out.counted;
+    if (out.all) all = out.all;
     if (out.class) rows = Object.fromEntries(out.class.map(r => [r.id, r]));
     if (out.refused && job.op === "entry") {
       flags[[job.a.sid, job.a.c, job.a.p, job.a.b]] = true;
@@ -520,6 +527,38 @@ function classView(bad) {
     `<div class="keys">${bad}<div class="now">${x ? `<div class="q">${esc(x.label)}</div><div>${x.many ? "sum " + sum(x.p) : "max " + x.max}</div><div class="who">${esc(s.id)} ${esc(s.name)}</div>` : `<div class="who">Tap a box.</div>`}</div><div class="pad">` +
     ["7","8","9","⌫","4","5","6","abs","1","2","3","0.5","−","0","Clear","Next ↓","Next →"].map(k => `<button data-act="ckey" data-k="${k}" class="${k.startsWith("Next") ? "go w" : k === "0" ? "w" : ""}">${k}</button>`).join("") + `</div></div>`;
 }
+let all = null, shown = -1;
+const SHORT = {misc: "Misc", mid: "Mid", final: "Fin", report: "Rep", oel: "OEL", performance: "Perf", viva: "Viva", perf_test: "Test", quiz: "Quiz"};
+const short = c => SHORT[c.id] || cep(c.label || c.name || c.id).slice(0, 5);
+const errors = () => all.issues.filter(e => e.code.startsWith("E"));
+const owner = e => cf.students.findIndex(s => e.where === s.id || e.where.startsWith(s.id + " "));
+const cell = x => x.state === "error" ? `<span class="bad">${x.mark ?? ""}!</span>` : x.state === "pending" ? "–" : x.state === "absent" ? '<span class="abs">abs</span>' : x.state === "excluded" ? "X" : x.mark ?? "–";
+const part = x => ["error", "pending", "absent"].includes(x.state) ? {error: "!", pending: "–", absent: "abs"}[x.state] : x.mark == null ? "–" : +x.mark.toFixed(2);
+function detail(i, r) {
+  const a = r.attendance;
+  return `<b>${esc(cf.students[i].name)}</b> ${esc(cf.students[i].id)}<br>Present ${a.present} of ${a.classes} classes` +
+    config().components.map(c => { const x = r.components[c.id]; return `<br><b>${esc(short(c))}</b> ` + Object.entries(x.parts).map(([p, v]) => `${esc(cep(p))}: ${part(v)}`).join(", ") + (x.adjustment ? `, adjust ${x.adjustment}` : ""); }).join("") +
+    "<br>" + Object.entries(r.co).map(([n, o]) => `${esc(n)} ${o.score ?? "–"}/${all.class.co[n].max}`).join(", ") +
+    `<br><button data-act="jump" data-i="${i}">Open marks</button>`;
+}
+function resView(bad) {
+  const top = `<div class="row"><button data-act="marks">Back</button><span class="grow mute" id="status"></span></div>${bad}`;
+  if (!all) return top + "<p>Working out the results…</p>";
+  const cs = config().components, by = Object.fromEntries(all.students.map(r => [r.id, r]));
+  const th = (t, v) => `<th>${esc(t)}<small>${v}${config().total_max === 100 ? "%" : ""}</small></th>`;
+  const body = cf.students.map((s, i) => {
+    const r = by[s.id];
+    if (!r) return "";
+    const flag = r.total_state === "error" ? '<span class="bad">!</span>' : r.total_state === "provisional" ? "~" : "";
+    return `<tr data-act="res" data-i="${i}"${i && extra(s) && !extra(cf.students[i - 1]) ? ' class="sep"' : ""}><td>${who(s)}</td><td>${cell(r.attendance)}</td>${cs.map(c => `<td>${cell(r.components[c.id])}</td>`).join("")}<td><b>${r.total ?? "–"}${flag}</b></td></tr>` +
+      (i === shown ? `<tr><td colspan="${cs.length + 3}">${detail(i, r)}</td></tr>` : "");
+  }).join("");
+  const line = (e, n) => { const text = esc(cep(e.where + ": " + e.message)); return owner(e) < 0 ? `<p class="bad">${text}</p>` : `<button class="wide bad" data-act="fix" data-i="${n}">${text}</button>`; };
+  return top + `<p class="mute">As of ${dm(all.as_of)}. Tap a student for the breakdown.</p><div class="res"><table><tr><th>ID, name</th>${th("Att", config().attendance.max)}${cs.map(c => th(short(c), c.max)).join("")}${th("Total", config().total_max)}</tr>${body}</table></div>` +
+    `<p class="mute">~ provisional &nbsp; ! has a problem</p><p><b>CO attainment</b>` +
+    Object.entries(all.class.co).map(([n, o]) => `<br><b>${esc(n)}</b> ${o.percent == null ? "–" : o.percent + "%"} &nbsp;${esc(o.pos.join(", "))} <span class="mute">${o.state === "final" ? "" : o.state.replace("_", " ")}</span>`).join("") + "</p>" +
+    (errors().length ? `<p><b>Problems (${errors().length})</b>: tap to open</p>` + errors().map(line).join("") : "");
+}
 function go(i) { commit(); si = (i + cf.students.length) % cf.students.length; look(); }
 
 function status() {
@@ -533,6 +572,7 @@ function render() {
   app.className = view === "class" || view === "att" ? "cls" : "";
   if (view === "att") app.innerHTML = attView(bad);
   if (view === "class") app.innerHTML = classView(bad);
+  if (view === "results") app.innerHTML = resView(bad);
   if (view === "home") app.innerHTML = `<h2>Your sheets</h2>${bad}` + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}</button>`).join("") +
     `<button class="wide go" data-act="new">New sheet</button>` + (restore ? `<p><b>${esc(restore.name)}</b><br>New ${restore.n.new}, changed ${restore.n.changed}, unchanged ${restore.n.unchanged}, only on this phone ${restore.only}</p><p class="mute">${restore.twin ? "Compared with your sheet of the same name." : "No sheet here has this name."} Restoring adds a sheet and overwrites nothing.</p><div class="row"><button data-act="drop">Cancel</button><button class="go grow" data-act="restore">Restore</button></div>` : `<p>Restore a backup (.json)<input type="file" accept=".json"></p>`) + `<p class="mute" id="status"></p>`;
   if (view === "new") app.innerHTML = `<h2>New sheet</h2>${bad}<p>Fill from the portal file (.xls)<input type="file" accept=".xls"></p>` +
@@ -561,7 +601,7 @@ function render() {
   if (view === "marks") {
     const s = student(), cs = config().components, r = result?.components?.[cs[comp].id];
     const head = `<div class="row"><span class="grow mute" id="status"></span><button data-act="undo">Undo</button></div>
-      <div class="row" style="flex-wrap:wrap"><button data-act="students">+ Students</button><button data-act="list">List</button><button data-act="class">Class marks</button><button data-act="att">Attendance</button><button data-act="setup">Setup</button><button data-act="backup">Backup</button></div>`;
+      <div class="row" style="flex-wrap:wrap"><button data-act="students">+ Students</button><button data-act="list">List</button><button data-act="class">Class marks</button><button data-act="att">Attendance</button><button data-act="results">Results</button><button data-act="setup">Setup</button><button data-act="backup">Backup</button></div>`;
     if (!s) { app.innerHTML = bar() + head + "<p>No students yet.</p>"; return status(); }
     app.innerHTML = head + `<div class="row">${cs.map((c, i) => `<button class="grow${i === comp ? " on" : ""}" data-act="comp" data-i="${i}">${esc(c.name || c.label || c.id)}</button>`).join("")}</div>
       <div class="row${extra(s) ? " extra" : ""}"><button data-act="prev">‹</button><div class="grow"><b>${esc(s.id)}</b> <span class="mute">${si + 1}/${cf.students.length}</span><br>${esc(s.name)}<br><span class="mute">${esc(s.status)}</span></div><button data-act="next">›</button></div>
@@ -685,6 +725,14 @@ const acts = {
     preview = null; view = "marks"; si = 0; result = null;
   },
   comp: i => { commit(); comp = i; sel = null; },
+  results: () => { commit(); view = "results"; all = null; shown = -1; note = ""; add({op: "results", a: {}}); },
+  res: i => { shown = shown === i ? -1 : i; },
+  fix: n => {
+    const e = errors()[n], i = owner(e), [c, p] = e.where.slice(cf.students[i].id.length + 1).split(".");
+    si = i; view = "marks"; comp = Math.max(0, config().components.findIndex(x => x.id === c)); look();
+    const b = boxes().findIndex(x => x.p === p);
+    if (b >= 0) pick(b);
+  },
   prev: () => go(si - 1),
   next: () => go(si + 1),
   box: i => { commit(); pick(i); },
