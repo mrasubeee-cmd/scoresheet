@@ -48,7 +48,7 @@ input,textarea{width:100%;margin:.25rem 0}
 .res td:first-child span{display:block;font-size:.75rem}.res td[colspan]{position:static;white-space:normal;text-align:left;background:var(--card)}.res tr.sep td{border-top:5px solid var(--ink)}
 #print{display:none}
 @page{size:A4 portrait;margin:8mm}
-@media print{#drivebar{display:none!important}body{margin:0;background:#fff}body.printing #app{display:none}.printing #print{display:block;color:#000;font:9pt/1.2 sans-serif}}
+@media print{#where,#drivebar{display:none!important}body{margin:0;background:#fff}body.printing #app{display:none}.printing #print{display:block;color:#000;font:9pt/1.2 sans-serif}}
 #print section{position:relative;box-sizing:border-box;width:190mm;height:276mm;padding:9mm 4mm 0;break-after:page;overflow:hidden}
 #print section:last-child{break-after:auto}
 #print h1{font-size:13pt;margin:0 0 1mm}#print p{margin:0 0 2mm}
@@ -693,7 +693,7 @@ function render() {
   if (view === "att") app.innerHTML = attView(bad);
   if (view === "class") app.innerHTML = classView(bad);
   if (view === "results") app.innerHTML = resView(bad);
-  if (view === "home") app.innerHTML = `<h2>Your sheets</h2><p class="mute">Build v23</p>${bad}` + (safe === false && sheets.length ? '<p class="mute">This browser has not promised to keep your data. Tap Backup after entering marks.</p>' : "") + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}</button>`).join("") +
+  if (view === "home") app.innerHTML = `<h2>Your sheets</h2><p class="mute">Build v24</p>${bad}` + (safe === false && sheets.length ? '<p class="mute">This browser has not promised to keep your data. Tap Backup after entering marks.</p>' : "") + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}<small data-where="${s.id}" style="display:block;font-weight:400;pointer-events:none"></small></button>`).join("") +
     `<button class="wide go" data-act="new">New sheet</button>` + (local().length ? `<button class="wide" data-act="libout">Export library (${local().length} not on GitHub yet)</button>` : "") + (restore ? `<p><b>${esc(restore.name)}</b><br>New ${restore.n.new}, changed ${restore.n.changed}, unchanged ${restore.n.unchanged}, only on this phone ${restore.only}</p><p class="mute">${restore.twin ? "Compared with your sheet of the same name." : "No sheet here has this name."} Restoring adds a sheet and overwrites nothing.</p><div class="row"><button data-act="drop">Cancel</button><button class="go grow" data-act="restore">Restore</button></div>` : `<p>Restore a backup (.json)<input type="file" accept=".json"></p>`) + `<p class="mute" id="status"></p>`;
   if (view === "stu") {
     const s = student();
@@ -1127,14 +1127,14 @@ const save = async () => {
   localStorage.setItem("device", device);
   const dir = await folder(), kf = (await find(`name='key.json' and '${dir}' in parents`)).at(-1);
   if (!(kf ? await unlock(await get(kf.id)) : await create(dir))) return;
-  const origin = {device, saved: new Date().toLocaleString("en-GB"), site: location.origin, build: "v23", revision: JSON.parse(text).revision};
-  await upload(`${name} · ${device} · ${origin.saved}.obe`, dir, `Saved by ${device}, ${origin.saved}, app v23, revision ${origin.revision}, from ${origin.site}`,
+  const origin = {device, saved: new Date().toLocaleString("en-GB"), site: location.origin, build: "v24", revision: JSON.parse(text).revision};
+  await upload(`${name} · ${device} · ${origin.saved}.obe`, dir, `Saved by ${device}, ${origin.saved}, app v24, revision ${origin.revision}, from ${origin.site}`,
     JSON.stringify({format: "obe-drive", origin, keys, data: await seal(master, new TextEncoder().encode(text))}));
-  alert("Saved to Drive.");
+  alert("Saved to Drive as a dated backup copy. It does not sync.");
 };
 const open = async () => {
   const files = (await find(`'${await folder()}' in parents`)).filter(f => f.name.endsWith(".obe"));
-  const id = await box(files.length ? "Choose a copy (newest first)" : "No copies in Drive yet", files.map(f => [f.name, f.id]));
+  const id = await box(files.length ? "Dated backup copies, newest first (not the synced file)" : "No copies in Drive yet", files.map(f => [f.name, f.id]));
   if (!id) return;
   const o = await get(id);
   if (!await unlock(o.keys)) return;
@@ -1148,7 +1148,7 @@ const signIn = then => {
     callback: r => { if (r.error) return alert(r.error); token = r.access_token; until = Date.now() + (r.expires_in - 60) * 1000; then(); },
     error_callback: e => alert("Sign-in failed: " + e.type)}).requestAccessToken();
 };
-let on = false; const held = new Set();
+let on = false, checked = 0; const held = new Set();
 const device = () => localStorage.getItem("device") || "this device";
 const enc = t => seal(master, new TextEncoder().encode(t));
 const pack = s => JSON.stringify({name: s.name, text: s.text, plan: localStorage.getItem("plan:" + s.id), printed: localStorage.getItem("printed:" + s.id)});
@@ -1163,7 +1163,7 @@ const push = async (dir, s, f) => {
   if (f && (await api(`drive/v3/files/${f.id}?fields=appProperties`)).appProperties.hash !== f.appProperties.hash) return;
   const p = pack(s), h = await hash(p), meta = {name: s.name + ".sync", description: `changed on ${device()}, ${new Date().toLocaleString("en-GB")}`, appProperties: {kind: "sync", sid: s.id, hash: h}};
   await send(f ? meta : {...meta, parents: [dir]}, JSON.stringify({format: "obe-sync", keys, data: await enc(p)}), f?.id);
-  mark(s.id, h);
+  mark(s.id, h); localStorage.setItem("remote:" + s.id, h); localStorage.setItem("from:" + s.id, meta.description);
 };
 const keep = async (dir, name, who, text) => upload(`${name} · kept from ${who} · ${new Date().toLocaleString("en-GB")}.obe`, dir, "Kept after a sync choice", JSON.stringify({format: "obe-drive", keys, data: await enc(text)}));
 const openNow = id => sheet?.id === id && view !== "home";
@@ -1189,6 +1189,7 @@ const sync = () => navigator.locks.request("obe-sync", {ifAvailable: true}, asyn
   try {
     const dir = await folder(), files = await find(`'${dir}' in parents and appProperties has { key='kind' and value='sync' }`);
     const remote = new Map(files.map(f => [f.appProperties.sid, f]));
+    for (const f of files) { localStorage.setItem("remote:" + f.appProperties.sid, f.appProperties.hash); localStorage.setItem("from:" + f.appProperties.sid, f.description); }
     const local = await tx("readonly", t => t.getAll()), have = new Set(local.map(s => s.id));
     for (const s of local) {
       if ((localStorage.getItem("queue:" + s.id) || "[]") !== "[]") continue;   // marks still waiting for Python
@@ -1211,7 +1212,7 @@ const sync = () => navigator.locks.request("obe-sync", {ifAvailable: true}, asyn
       }
     }
     for (const [sid, f] of remote) if (!have.has(sid)) await apply(sid, await pull(f));
-    paint(held.size ? "Tap to choose a version" : "Synced ✓ " + new Date().toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"}));
+    checked = Date.now(); paint(held.size ? "Tap to choose a version" : "Synced ✓ " + new Date().toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"}));
   } catch (e) { console.warn(e); if (/401/.test(e.message)) until = 0; paint("Not synced, will retry"); }
 });
 const connect = async () => {
@@ -1220,11 +1221,30 @@ const connect = async () => {
   if (!(kf ? await unlock(await get(kf.id)) : await create(dir))) return;
   on = true; held.clear(); await sync();
 };
+const where = async s => {
+  const k = n => localStorage.getItem(n + ":" + s.id), last = k("synced"), rem = k("remote"), from = k("from");
+  const live = on && Date.now() < until && navigator.onLine, by = from ? ` Last upload: ${from.replace("changed on ", "")}.` : "";
+  if (held.has(s.id)) return "⚠️ This device and Drive differ. Tap the Drive button to choose." + by;
+  if ((k("queue") || "[]") !== "[]") return "⬆️ Marks still saving on this device. Not in Drive yet.";
+  if (!last) return "📱 Only on this device. Not in Drive yet.";
+  if (await hash(pack(s)) !== last) return "⬆️ Changed here, not yet in Drive." + (live ? " Uploading shortly." : " Connect Drive to upload.");
+  if (rem && rem !== last) return "⬇️ Drive has a newer version, not loaded here yet." + by;
+  return (live && checked ? `✅ Same here and in Drive (checked ${new Date(checked).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})}).` : "☁️ Matched Drive at last sync. Not connected now, so other devices' changes are unknown.") + by;
+};
+const top_ = document.createElement("div"); top_.id = "where"; top_.style.cssText = "padding:8px 10px;font-size:.85em;border-bottom:1px solid #8886";
+document.getElementById("app").before(top_);
+const put = (el, t) => { if (el.textContent !== t) el.textContent = t; };
+setInterval(async () => {
+  const all = await tx("readonly", t => t.getAll());
+  for (const el of document.querySelectorAll("[data-where]")) { const s = all.find(x => String(x.id) === el.dataset.where); if (s) put(el, await where(s)); }
+  const s = view !== "home" && all.find(x => x.id === sheet?.id);
+  put(top_, s ? `${s.name}, this device's copy. ${await where(s)}` : "You always work on the copy saved on this device. Sync keeps one matching file per sheet in the Drive folder “EEE OBE Manager”.");
+}, 1500);
 setInterval(sync, 8000); addEventListener("online", sync); document.addEventListener("visibilitychange", sync);
 const bar = document.body.appendChild(document.createElement("div"));
 bar.id = "drivebar";
 bar.style.cssText = "display:flex;gap:8px;justify-content:center;padding:8px";
-[["Save to Drive", save], ["Open from Drive", open], ["Connect Drive", connect]].forEach(([t, fn]) => { const b = bar.appendChild(document.createElement("button")); b.textContent = t; b.style.padding = "10px"; b.onclick = () => signIn(() => fn().catch(e => alert(e.message))); });
+[["Save dated copy", save], ["Open dated copy", open], ["Connect Drive", connect]].forEach(([t, fn]) => { const b = bar.appendChild(document.createElement("button")); b.textContent = t; b.style.padding = "10px"; b.onclick = () => signIn(() => fn().catch(e => alert(e.message))); });
 })();
 </script>
 </body>
