@@ -1056,6 +1056,95 @@ const open = blocked ? {} : indexedDB.open("scoresheet", 1);
 if (blocked) $("#app").innerHTML = "<h2>Open it from your web address</h2><p>A preview cannot run this app. Upload index.html to GitHub, then open yourname.github.io/scoresheet/ in your browser.</p>";
 open.onupgradeneeded = () => open.result.createObjectStore("sheets", {keyPath: "id"});
 open.onsuccess = () => { db = open.result; load(); };
+(() => {
+const CID = "722933266262-ghsn5lr5hj3tiptgm62i8umhnl478ls4.apps.googleusercontent.com", API = "https://www.googleapis.com/";
+let token, until = 0, master, keys;
+const gsi = document.createElement("script"); gsi.src = "https://accounts.google.com/gsi/client"; document.head.append(gsi);
+const b64 = u => btoa(Array.from(new Uint8Array(u), c => String.fromCharCode(c)).join(""));
+const un = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+const seal = async (k, data) => { const iv = rnd(12); return {iv: b64(iv), ct: b64(await crypto.subtle.encrypt({name: "AES-GCM", iv}, k, data))}; };
+const unseal = (k, o) => crypto.subtle.decrypt({name: "AES-GCM", iv: un(o.iv)}, k, un(o.ct));
+const aes = raw => crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+const pkey = async (pass, salt) => crypto.subtle.deriveKey({name: "PBKDF2", hash: "SHA-256", salt, iterations: 600000},
+  await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]), {name: "AES-GCM", length: 256}, false, ["encrypt", "decrypt"]);
+const box = (title, items, input) => new Promise(done => {
+  const d = document.createElement("dialog"), el = t => d.appendChild(document.createElement(t));
+  el("p").textContent = title;
+  const i = input && el("input");
+  if (i) { i.type = input[0]; i.value = input[1] || ""; i.style.width = "100%"; }
+  const end = v => { d.remove(); done(v); };
+  [...items, ["Cancel", null]].forEach(([t, v]) => { const b = el("button"); b.textContent = t; b.style.cssText = "display:block;width:100%;margin:6px 0;padding:10px"; b.onclick = () => end(v === true ? i.value : v); });
+  d.oncancel = () => end(null); document.body.append(d); d.showModal();
+});
+const ask = (t, type = "text", value) => box(t, [["OK", true]], [type, value]);
+const api = async (path, opt = {}) => { const r = await fetch(API + path, {...opt, headers: {Authorization: "Bearer " + token, ...opt.headers}}); if (!r.ok) throw Error("Drive error " + r.status); return r.json(); };
+const find = async q => (await api("drive/v3/files?pageSize=100&orderBy=createdTime desc&fields=files(id,name)&q=" + encodeURIComponent(q + " and trashed=false"))).files;
+const get = id => api("drive/v3/files/" + id + "?alt=media");
+const folder = async () => {
+  const meta = {name: "EEE OBE Manager", mimeType: "application/vnd.google-apps.folder"};
+  const f = (await find(`name='${meta.name}' and mimeType='${meta.mimeType}'`)).at(-1);
+  return (f || await api("drive/v3/files", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(meta)})).id;
+};
+const upload = (name, parent, description, text) => {
+  const B = "obe" + Date.now(), part = s => `--${B}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${s}\r\n`;
+  return api("upload/drive/v3/files?uploadType=multipart", {method: "POST", headers: {"Content-Type": "multipart/related; boundary=" + B},
+    body: part(JSON.stringify({name, description, parents: [parent]})) + part(text) + `--${B}--`});
+};
+const unlock = async k => {
+  if (master && keys.salt === k.salt) return true;
+  const pass = await ask("Passphrase (or recovery key)", "password");
+  if (!pass) return false;
+  const p = await pkey(pass, un(k.salt));
+  for (const w of k.wraps) try { master = await aes(await unseal(p, w)); keys = k; return true; } catch {}
+  alert("Wrong passphrase or recovery key."); return false;
+};
+const create = async dir => {
+  const pass = await ask("New passphrase (8 or more characters)", "password");
+  if (!pass) return false;
+  if (pass.length < 8 || await ask("Type it again", "password") !== pass) { alert("Too short, or the two differ."); return false; }
+  const rec = b64(rnd(18));
+  if (await ask("Recovery key: copy it somewhere safe, then OK", "text", rec) === null) return false;
+  const raw = rnd(32), salt = rnd(16);
+  const k = {salt: b64(salt), wraps: [await seal(await pkey(pass, salt), raw), await seal(await pkey(rec, salt), raw)]};
+  await upload("key.json", dir, "Key file. Do not delete.", JSON.stringify(k));
+  master = await aes(raw); keys = k; return true;
+};
+const save = async () => {
+  commit();
+  if (!sheet) return alert("Open a sheet first.");
+  if (unsaved()) return alert("Wait until it says Saved.");
+  const {text, name} = sheet;
+  const device = localStorage.getItem("device") || await ask("Name this device (for example Phone Brave)");
+  if (!device) return;
+  localStorage.setItem("device", device);
+  const dir = await folder(), kf = (await find(`name='key.json' and '${dir}' in parents`)).at(-1);
+  if (!(kf ? await unlock(await get(kf.id)) : await create(dir))) return;
+  const origin = {device, saved: new Date().toLocaleString("en-GB"), site: location.origin, build: "v21", revision: JSON.parse(text).revision};
+  await upload(`${name} · ${device} · ${origin.saved}.obe`, dir, `Saved by ${device}, ${origin.saved}, app v21, revision ${origin.revision}, from ${origin.site}`,
+    JSON.stringify({format: "obe-drive", origin, keys, data: await seal(master, new TextEncoder().encode(text))}));
+  alert("Saved to Drive.");
+};
+const open = async () => {
+  const files = (await find(`'${await folder()}' in parents`)).filter(f => f.name.endsWith(".obe"));
+  const id = await box(files.length ? "Choose a copy (newest first)" : "No copies in Drive yet", files.map(f => [f.name, f.id]));
+  if (!id) return;
+  const o = await get(id);
+  if (!await unlock(o.keys)) return;
+  const json = new TextDecoder().decode(await unseal(master, o.data));
+  view = "home"; note = ""; add({op: "check", a: {json}}); render();
+};
+const signIn = then => {
+  if (token && Date.now() < until) return then();
+  if (!window.google) return alert("Google sign-in has not loaded. Check the internet and try again.");
+  google.accounts.oauth2.initTokenClient({client_id: CID, scope: API + "auth/drive.file",
+    callback: r => { if (r.error) return alert(r.error); token = r.access_token; until = Date.now() + (r.expires_in - 60) * 1000; then(); },
+    error_callback: e => alert("Sign-in failed: " + e.type)}).requestAccessToken();
+};
+const bar = document.body.appendChild(document.createElement("div"));
+bar.style.cssText = "display:flex;gap:8px;justify-content:center;padding:8px";
+[["Save to Drive", save], ["Open from Drive", open]].forEach(([t, fn]) => { const b = bar.appendChild(document.createElement("button")); b.textContent = t; b.style.padding = "10px"; b.onclick = () => signIn(() => fn().catch(e => alert(e.message))); });
+})();
 </script>
 </body>
 </html>
