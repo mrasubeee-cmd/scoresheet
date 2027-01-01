@@ -687,13 +687,13 @@ function status() {
 }
 
 function render() {
-  const app = $("#app"), bad = note ? `<p class="${/^(Undone|Reading|Setup copied)/.test(note) ? "mute" : "bad"}">${esc(note)}</p>` : "";
+  const app = $("#app"), bad = note ? `<p class="${/^(Undone|Reading|Setup copied|Updated)/.test(note) ? "mute" : "bad"}">${esc(note)}</p>` : "";
   const kept = [$("#grid")?.scrollTop ?? 0, $("#grid")?.scrollLeft ?? 0];
   app.className = view === "class" || view === "att" ? "cls" : "";
   if (view === "att") app.innerHTML = attView(bad);
   if (view === "class") app.innerHTML = classView(bad);
   if (view === "results") app.innerHTML = resView(bad);
-  if (view === "home") app.innerHTML = `<h2>Your sheets</h2><p class="mute">Build v22</p>${bad}` + (safe === false && sheets.length ? '<p class="mute">This browser has not promised to keep your data. Tap Backup after entering marks.</p>' : "") + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}</button>`).join("") +
+  if (view === "home") app.innerHTML = `<h2>Your sheets</h2><p class="mute">Build v23</p>${bad}` + (safe === false && sheets.length ? '<p class="mute">This browser has not promised to keep your data. Tap Backup after entering marks.</p>' : "") + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}</button>`).join("") +
     `<button class="wide go" data-act="new">New sheet</button>` + (local().length ? `<button class="wide" data-act="libout">Export library (${local().length} not on GitHub yet)</button>` : "") + (restore ? `<p><b>${esc(restore.name)}</b><br>New ${restore.n.new}, changed ${restore.n.changed}, unchanged ${restore.n.unchanged}, only on this phone ${restore.only}</p><p class="mute">${restore.twin ? "Compared with your sheet of the same name." : "No sheet here has this name."} Restoring adds a sheet and overwrites nothing.</p><div class="row"><button data-act="drop">Cancel</button><button class="go grow" data-act="restore">Restore</button></div>` : `<p>Restore a backup (.json)<input type="file" accept=".json"></p>`) + `<p class="mute" id="status"></p>`;
   if (view === "stu") {
     const s = student();
@@ -1079,24 +1079,31 @@ const box = (title, items, input) => new Promise(done => {
 });
 const ask = (t, type = "text", value) => box(t, [["OK", true]], [type, value]);
 const api = async (path, opt = {}) => { const r = await fetch(API + path, {...opt, headers: {Authorization: "Bearer " + token, ...opt.headers}}); if (!r.ok) throw Error("Drive error " + r.status); return r.json(); };
-const find = async q => (await api("drive/v3/files?pageSize=100&orderBy=createdTime desc&fields=files(id,name)&q=" + encodeURIComponent(q + " and trashed=false"))).files;
+const find = async q => (await api("drive/v3/files?pageSize=100&orderBy=createdTime desc&fields=files(id,name,description,appProperties)&q=" + encodeURIComponent(q + " and trashed=false"))).files;
 const get = id => api("drive/v3/files/" + id + "?alt=media");
 const folder = async () => {
   const meta = {name: "EEE OBE Manager", mimeType: "application/vnd.google-apps.folder"};
   const f = (await find(`name='${meta.name}' and mimeType='${meta.mimeType}'`)).at(-1);
   return (f || await api("drive/v3/files", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(meta)})).id;
 };
-const upload = (name, parent, description, text) => {
+const send = (meta, text, id) => {
   const B = "obe" + Date.now(), part = s => `--${B}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${s}\r\n`;
-  return api("upload/drive/v3/files?uploadType=multipart", {method: "POST", headers: {"Content-Type": "multipart/related; boundary=" + B},
-    body: part(JSON.stringify({name, description, parents: [parent]})) + part(text) + `--${B}--`});
+  return api("upload/drive/v3/files" + (id ? "/" + id : "") + "?uploadType=multipart", {method: id ? "PATCH" : "POST", headers: {"Content-Type": "multipart/related; boundary=" + B},
+    body: part(JSON.stringify(meta)) + part(text) + `--${B}--`});
 };
+const upload = (name, parent, description, text) => send({name, description, parents: [parent]}, text);
+const idb = (mode, fn) => new Promise((ok, no) => {   // the key, per device, never extractable
+  const o = indexedDB.open("obekey", 1); o.onupgradeneeded = () => o.result.createObjectStore("k"); o.onerror = () => no(o.error);
+  o.onsuccess = () => { const t = o.result.transaction("k", mode), r = fn(t.objectStore("k")); t.oncomplete = () => { o.result.close(); ok(r.result); }; };
+});
+const remember = () => idb("readwrite", s => s.put({master, keys}, "k"));
+idb("readonly", s => s.get("k")).then(v => { if (v && !master) ({master, keys} = v); }).catch(() => {});
 const unlock = async k => {
   if (master && keys.salt === k.salt) return true;
   const pass = await ask("Passphrase (or recovery key)", "password");
   if (!pass) return false;
   const p = await pkey(pass, un(k.salt));
-  for (const w of k.wraps) try { master = await aes(await unseal(p, w)); keys = k; return true; } catch {}
+  for (const w of k.wraps) try { master = await aes(await unseal(p, w)); keys = k; await remember(); return true; } catch {}
   alert("Wrong passphrase or recovery key."); return false;
 };
 const create = async dir => {
@@ -1108,7 +1115,7 @@ const create = async dir => {
   const raw = rnd(32), salt = rnd(16);
   const k = {salt: b64(salt), wraps: [await seal(await pkey(pass, salt), raw), await seal(await pkey(rec, salt), raw)]};
   await upload("key.json", dir, "Key file. Do not delete.", JSON.stringify(k));
-  master = await aes(raw); keys = k; return true;
+  master = await aes(raw); keys = k; await remember(); return true;
 };
 const save = async () => {
   commit();
@@ -1120,8 +1127,8 @@ const save = async () => {
   localStorage.setItem("device", device);
   const dir = await folder(), kf = (await find(`name='key.json' and '${dir}' in parents`)).at(-1);
   if (!(kf ? await unlock(await get(kf.id)) : await create(dir))) return;
-  const origin = {device, saved: new Date().toLocaleString("en-GB"), site: location.origin, build: "v22", revision: JSON.parse(text).revision};
-  await upload(`${name} · ${device} · ${origin.saved}.obe`, dir, `Saved by ${device}, ${origin.saved}, app v22, revision ${origin.revision}, from ${origin.site}`,
+  const origin = {device, saved: new Date().toLocaleString("en-GB"), site: location.origin, build: "v23", revision: JSON.parse(text).revision};
+  await upload(`${name} · ${device} · ${origin.saved}.obe`, dir, `Saved by ${device}, ${origin.saved}, app v23, revision ${origin.revision}, from ${origin.site}`,
     JSON.stringify({format: "obe-drive", origin, keys, data: await seal(master, new TextEncoder().encode(text))}));
   alert("Saved to Drive.");
 };
@@ -1141,10 +1148,83 @@ const signIn = then => {
     callback: r => { if (r.error) return alert(r.error); token = r.access_token; until = Date.now() + (r.expires_in - 60) * 1000; then(); },
     error_callback: e => alert("Sign-in failed: " + e.type)}).requestAccessToken();
 };
+let on = false; const held = new Set();
+const device = () => localStorage.getItem("device") || "this device";
+const enc = t => seal(master, new TextEncoder().encode(t));
+const pack = s => JSON.stringify({name: s.name, text: s.text, plan: localStorage.getItem("plan:" + s.id), printed: localStorage.getItem("printed:" + s.id)});
+const hash = async t => b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)));
+const mark = (id, h) => localStorage.setItem("synced:" + id, h);
+const pull = async f => {
+  const o = await get(f.id);
+  if (!await unlock(o.keys)) throw Error("locked");
+  return JSON.parse(new TextDecoder().decode(await unseal(master, o.data)));
+};
+const push = async (dir, s, f) => {
+  if (f && (await api(`drive/v3/files/${f.id}?fields=appProperties`)).appProperties.hash !== f.appProperties.hash) return;
+  const p = pack(s), h = await hash(p), meta = {name: s.name + ".sync", description: `changed on ${device()}, ${new Date().toLocaleString("en-GB")}`, appProperties: {kind: "sync", sid: s.id, hash: h}};
+  await send(f ? meta : {...meta, parents: [dir]}, JSON.stringify({format: "obe-sync", keys, data: await enc(p)}), f?.id);
+  mark(s.id, h);
+};
+const keep = async (dir, name, who, text) => upload(`${name} · kept from ${who} · ${new Date().toLocaleString("en-GB")}.obe`, dir, "Kept after a sync choice", JSON.stringify({format: "obe-drive", keys, data: await enc(text)}));
+const openNow = id => sheet?.id === id && view !== "home";
+const apply = async (id, p) => {
+  const here = openNow(id);
+  if (here && (queue.length || busy || !["marks", "class", "att", "results"].includes(view) || (sel && buf !== String(stored(sel))))) return;
+  const s = {id, name: p.name, text: p.text, undo: [], changed: Date.now()};
+  await tx("readwrite", t => t.put(s));
+  for (const k of ["plan", "printed"]) p[k] == null ? localStorage.removeItem(k + ":" + id) : localStorage.setItem(k + ":" + id, p[k]);
+  mark(id, await hash(pack(s)));
+  if (here) { sel = null; sheets = await tx("readonly", t => t.getAll()); await acts.open(sheets.findIndex(x => x.id === id)); note = "Updated from Drive."; render(); }
+  else if (view === "home") await load();
+};
+const adopt = async (s, id) => {   // the same sheet under another id: take the Drive one
+  for (const k of ["plan", "printed", "at"]) { const v = localStorage.getItem(k + ":" + s.id); if (v != null) localStorage.setItem(k + ":" + id, v); }
+  const old = s.id; s.id = id; await tx("readwrite", t => { t.put(s); return t.delete(old); });
+};
+const paint = t => { if (on) bar.lastChild.textContent = Date.now() < until ? t : "Reconnect Drive"; };
+const sync = () => navigator.locks.request("obe-sync", {ifAvailable: true}, async free => {
+  if (!free || !on) return;
+  if (Date.now() >= until) return paint();
+  if (document.querySelector("dialog") || unsaved()) return;
+  try {
+    const dir = await folder(), files = await find(`'${dir}' in parents and appProperties has { key='kind' and value='sync' }`);
+    const remote = new Map(files.map(f => [f.appProperties.sid, f]));
+    const local = await tx("readonly", t => t.getAll()), have = new Set(local.map(s => s.id));
+    for (const s of local) {
+      if ((localStorage.getItem("queue:" + s.id) || "[]") !== "[]") continue;   // marks still waiting for Python
+      let f = remote.get(s.id);
+      const last = localStorage.getItem("synced:" + s.id);
+      if (!f && !last) {
+        const twin = files.find(g => g.name === s.name + ".sync" && !have.has(g.appProperties.sid));
+        if (twin) { if (openNow(s.id)) continue; await adopt(s, twin.appProperties.sid); have.add(s.id); f = twin; }
+      }
+      const h = await hash(pack(s)), r = f?.appProperties.hash;
+      if (!f) await push(dir, s);
+      else if (r === h) mark(s.id, h);
+      else if (r === last) await push(dir, s, f);
+      else if (h === last) await apply(s.id, await pull(f));
+      else if (!held.has(s.id)) {
+        const p = await pull(f), pick = await box(`${s.name} was changed here and also ${f.description}. Which one? The other is kept as a copy.`, [["Keep this device's", "mine"], ["Use the Drive one", "theirs"]]);
+        if (pick === "mine") { await keep(dir, s.name, "Drive", p.text); await push(dir, s, f); }
+        else if (pick === "theirs") { await keep(dir, s.name, device(), s.text); await apply(s.id, p); }
+        else held.add(s.id);
+      }
+    }
+    for (const [sid, f] of remote) if (!have.has(sid)) await apply(sid, await pull(f));
+    paint(held.size ? "Tap to choose a version" : "Synced ✓ " + new Date().toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"}));
+  } catch (e) { console.warn(e); if (/401/.test(e.message)) until = 0; paint("Not synced, will retry"); }
+});
+const connect = async () => {
+  if (!localStorage.getItem("device")) { const d = await ask("Name this device (for example Phone Brave)"); if (d) localStorage.setItem("device", d); }
+  const dir = await folder(), kf = (await find(`name='key.json' and '${dir}' in parents`)).at(-1);
+  if (!(kf ? await unlock(await get(kf.id)) : await create(dir))) return;
+  on = true; held.clear(); await sync();
+};
+setInterval(sync, 8000); addEventListener("online", sync); document.addEventListener("visibilitychange", sync);
 const bar = document.body.appendChild(document.createElement("div"));
 bar.id = "drivebar";
 bar.style.cssText = "display:flex;gap:8px;justify-content:center;padding:8px";
-[["Save to Drive", save], ["Open from Drive", open]].forEach(([t, fn]) => { const b = bar.appendChild(document.createElement("button")); b.textContent = t; b.style.padding = "10px"; b.onclick = () => signIn(() => fn().catch(e => alert(e.message))); });
+[["Save to Drive", save], ["Open from Drive", open], ["Connect Drive", connect]].forEach(([t, fn]) => { const b = bar.appendChild(document.createElement("button")); b.textContent = t; b.style.padding = "10px"; b.onclick = () => signIn(() => fn().catch(e => alert(e.message))); });
 })();
 </script>
 </body>
