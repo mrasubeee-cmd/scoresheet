@@ -48,7 +48,7 @@ input,textarea{width:100%;margin:.25rem 0}
 .res td:first-child span{display:block;font-size:.75rem}.res td[colspan]{position:static;white-space:normal;text-align:left;background:var(--card)}.res tr.sep td{border-top:5px solid var(--ink)}
 #print{display:none}
 @page{size:A4 portrait;margin:8mm}
-@media print{body{margin:0;background:#fff}body.printing #app{display:none}.printing #print{display:block;color:#000;font:9pt/1.2 sans-serif}}
+@media print{#drivebar{display:none!important}body{margin:0;background:#fff}body.printing #app{display:none}.printing #print{display:block;color:#000;font:9pt/1.2 sans-serif}}
 #print section{position:relative;box-sizing:border-box;width:190mm;height:276mm;padding:9mm 4mm 0;break-after:page;overflow:hidden}
 #print section:last-child{break-after:auto}
 #print h1{font-size:13pt;margin:0 0 1mm}#print p{margin:0 0 2mm}
@@ -693,7 +693,7 @@ function render() {
   if (view === "att") app.innerHTML = attView(bad);
   if (view === "class") app.innerHTML = classView(bad);
   if (view === "results") app.innerHTML = resView(bad);
-  if (view === "home") app.innerHTML = `<h2>Your sheets</h2><p class="mute">Build v20</p>${bad}` + (safe === false && sheets.length ? '<p class="mute">This browser has not promised to keep your data. Tap Backup after entering marks.</p>' : "") + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}</button>`).join("") +
+  if (view === "home") app.innerHTML = `<h2>Your sheets</h2><p class="mute">Build v22</p>${bad}` + (safe === false && sheets.length ? '<p class="mute">This browser has not promised to keep your data. Tap Backup after entering marks.</p>' : "") + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}</button>`).join("") +
     `<button class="wide go" data-act="new">New sheet</button>` + (local().length ? `<button class="wide" data-act="libout">Export library (${local().length} not on GitHub yet)</button>` : "") + (restore ? `<p><b>${esc(restore.name)}</b><br>New ${restore.n.new}, changed ${restore.n.changed}, unchanged ${restore.n.unchanged}, only on this phone ${restore.only}</p><p class="mute">${restore.twin ? "Compared with your sheet of the same name." : "No sheet here has this name."} Restoring adds a sheet and overwrites nothing.</p><div class="row"><button data-act="drop">Cancel</button><button class="go grow" data-act="restore">Restore</button></div>` : `<p>Restore a backup (.json)<input type="file" accept=".json"></p>`) + `<p class="mute" id="status"></p>`;
   if (view === "stu") {
     const s = student();
@@ -1120,8 +1120,8 @@ const save = async () => {
   localStorage.setItem("device", device);
   const dir = await folder(), kf = (await find(`name='key.json' and '${dir}' in parents`)).at(-1);
   if (!(kf ? await unlock(await get(kf.id)) : await create(dir))) return;
-  const origin = {device, saved: new Date().toLocaleString("en-GB"), site: location.origin, build: "v21", revision: JSON.parse(text).revision};
-  await upload(`${name} · ${device} · ${origin.saved}.obe`, dir, `Saved by ${device}, ${origin.saved}, app v21, revision ${origin.revision}, from ${origin.site}`,
+  const origin = {device, saved: new Date().toLocaleString("en-GB"), site: location.origin, build: "v22", revision: JSON.parse(text).revision};
+  await upload(`${name} · ${device} · ${origin.saved}.obe`, dir, `Saved by ${device}, ${origin.saved}, app v22, revision ${origin.revision}, from ${origin.site}`,
     JSON.stringify({format: "obe-drive", origin, keys, data: await seal(master, new TextEncoder().encode(text))}));
   alert("Saved to Drive.");
 };
@@ -1142,6 +1142,7 @@ const signIn = then => {
     error_callback: e => alert("Sign-in failed: " + e.type)}).requestAccessToken();
 };
 const bar = document.body.appendChild(document.createElement("div"));
+bar.id = "drivebar";
 bar.style.cssText = "display:flex;gap:8px;justify-content:center;padding:8px";
 [["Save to Drive", save], ["Open from Drive", open]].forEach(([t, fn]) => { const b = bar.appendChild(document.createElement("button")); b.textContent = t; b.style.padding = "10px"; b.onclick = () => signIn(() => fn().catch(e => alert(e.message))); });
 })();
