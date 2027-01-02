@@ -46,6 +46,8 @@ input,textarea{width:100%;margin:.25rem 0}
 .res{overflow-x:auto}.res table{width:100%;border-collapse:collapse;font-size:.88rem}.res th,.res td{padding:.5rem .1rem;border-bottom:1px solid #8886;text-align:right;white-space:nowrap;vertical-align:top}
 .res th small{display:block;font-weight:400;color:var(--mute)}.res th:first-child,.res td:first-child{position:sticky;left:0;background:var(--bg);text-align:left}
 .res td:first-child span{display:block;font-size:.75rem}.res td[colspan]{position:static;white-space:normal;text-align:left;background:var(--card)}.res tr.sep td{border-top:5px solid var(--ink)}
+.folder{display:flex;justify-content:space-between;align-items:center;width:100%;margin:.7rem 0 .15rem;text-align:left;background:color-mix(in srgb,var(--go) 18%,var(--card))}
+.cmp{margin:.2rem 0}.in{margin-left:.7rem}.wide.in{width:calc(100% - .7rem)}.wide small{display:block;font-weight:400;pointer-events:none}.tidy{font-size:.85rem;padding:.35rem .6rem;margin-bottom:.5rem}
 #print{display:none}
 @page{size:A4 portrait;margin:8mm}
 @media print{#where,#drivebar{display:none!important}body{margin:0;background:#fff}body.printing #app{display:none}.printing #print{display:block;color:#000;font:9pt/1.2 sans-serif}}
@@ -339,6 +341,56 @@ const sheetName = () => [config().course.code, cf.offering.batch, cf.offering.se
 const TEACHER = "Mohammad Rabiul Awal";
 const nextSemester = s => { const m = /^\s*(spring|summer|fall)\D*(\d{4})\s*$/i.exec(s || ""); return !m ? "" : m[1].toLowerCase() === "spring" ? "Summer " + m[2] : "Spring " + (Number(m[2]) + 1); };
 const nextBatch = b => /\d/.test(b || "") ? b.replace(/\d+(?=\D*$)/, n => String(Number(n) + 1).padStart(n.length, "0")) : "";
+const semName = t => { const m = /^\s*(spring|summer|fall)\D*(\d{4})\s*$/i.exec(t || ""); return m ? m[1][0].toUpperCase() + m[1].slice(1).toLowerCase() + " " + m[2] : String(t || "").trim().replace(/\s+/g, " ") || "No semester"; };
+const folderOf = (s, f = JSON.parse(s.text)) => s.archived ? "Archive" : semName(f.offering.semester);
+const rank = n => { const m = /^(Spring|Summer|Fall) (\d{4})$/.exec(n); return m ? Number(m[2]) * 10 + ["Spring", "Summer", "Fall"].indexOf(m[1]) : n === "Archive" ? -1 : 0; };
+const folders = () => JSON.parse(localStorage.getItem("folders") || "{}");
+const showFolder = (name, open = true) => localStorage.setItem("folders", JSON.stringify({...folders(), [name]: open}));
+const tail = n => / \(restored [^()]*\)$/.exec(n || "")?.[0] ?? "";   // the label of a restored copy
+const cells = s => [
+  ...Object.entries(s.entries).flatMap(([c, parts]) => Object.entries(parts).flatMap(([p, boxes]) => boxes.map((x, b) => [["m", c, p, b].join(), x]))),
+  ...Object.entries(s.adjust).map(([c, x]) => [["a", c].join(), x]),
+  ...Object.entries(s.attended ?? {}).map(([d, x]) => [["t", d].join(), x])].filter(x => x[1]);
+const cellText = x => x?.value === true ? "P" : x?.value === false ? "" : String(x?.value ?? "").trim();
+function newerIn(a, b) {   // what file a holds that file b lacks, or holds an older entry of (each box carries its time)
+  const other = new Map(b.students.map(s => [s.id, new Map(cells(s))])), n = {mark: 0, tick: 0, student: 0};
+  for (const s of a.students) {
+    const have = other.get(s.id);
+    if (!have) { n.student++; continue; }
+    for (const [k, x] of cells(s)) { const y = have.get(k); if (cellText(x) !== cellText(y) && (!y || x.at > y.at)) n[k[0] === "t" ? "tick" : "mark"]++; }
+  }
+  return n;
+}
+const amount = n => Object.entries(n).filter(x => x[1]).map(([w, k]) => `${k} ${w}${k > 1 ? "s" : ""}`).join(", ");
+const lastAtOf = f => f.students.flatMap(cells).reduce((t, [, x]) => x.at > t ? x.at : t, "");
+const entryText = at => at ? "Last entry " + new Date(at).toLocaleString("en-GB", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) + ". " : "No marks or ticks yet. ";
+const parsed = new Map();   // sheet id -> its file, parsed again only when the text changes
+const fileOf = s => { let c = parsed.get(s.id); if (c?.text !== s.text) parsed.set(s.id, c = {text: s.text, f: JSON.parse(s.text)}); return c.f; };
+function homeList() {
+  const items = sheets.map((s, i) => { const f = fileOf(s); return {s, i, f, folder: folderOf(s, f), plain: !tail(s.name), last: lastAtOf(f),
+    same: norm([f.config_versions.at(-1).config.course.code, f.offering.batch, f.offering.semester].join("|"))}; });
+  const names = [...new Set(items.map(x => x.folder))].sort((a, b) => rank(b) - rank(a) || a.localeCompare(b)), state = folders();
+  return names.map((name, k) => {
+    const open = state[name] ?? (k === 0 && name !== "Archive");
+    // inside a folder the copies of one sheet sit together: the unlabelled, latest one first
+    const mine = items.filter(x => x.folder === name).sort((a, b) => a.same.localeCompare(b.same) || b.plain - a.plain || b.last.localeCompare(a.last) || a.s.name.localeCompare(b.s.name));
+    return `<button class="folder" data-act="folder" data-k="${esc(name)}" data-i="${+open}" aria-expanded="${open}"><b>${open ? "▾" : "▸"} ${esc(name)}</b><small>${mine.length} sheet${mine.length > 1 ? "s" : ""}</small></button>` +
+      (open ? mine.map(x => {
+        const group = mine.filter(y => y.same === x.same), first = group[0];
+        let text = "", tidy = x.s.archived ? "Take out of Archive" : "";
+        if (!x.s.archived && group.length > 1) {
+          if (x === first) text = (group.slice(1).some(y => amount(newerIn(y.f, x.f))) ? "Main sheet, but a copy below has something it lacks. " : "✔ Main sheet. The copies have no newer marks or attendance. ") + entryText(x.last);
+          else {
+            const more = amount(newerIn(x.f, first.f));
+            text = (more ? `Copy with entries the main sheet lacks: ${more}. Check before archiving. ` : "Old copy: no newer marks or attendance in it. ") + entryText(x.last);
+            tidy = more ? "Archive anyway" : "Move to Archive";
+          }
+        }
+        return `<button class="wide in" data-act="open" data-i="${x.i}">${esc(x.s.name)}${text ? `<small class="cmp">${text}</small>` : ""}<small data-where="${x.s.id}" class="mute"></small></button>` +
+          (tidy ? `<button class="in tidy" data-act="arch" data-i="${x.i}">${tidy}</button>` : "");
+      }).join("") : "");
+  }).join("");
+}
 const tabs = new BroadcastChannel("obe");
 let asked = null, clash = false, safe;
 tabs.onmessage = ({data}) => { if (data.id !== asked) return; if (data.ask) tabs.postMessage({id: asked}); clash = true; render(); };
@@ -447,10 +499,10 @@ const unsaved = () => queue.some(j => ["entry", "adjust", "students", "setup", "
 const bare = x => x && typeof x === "object" ? Object.keys(x).sort().filter(k => k !== "at" && k !== "source").map(k => [k, bare(x[k])]) : x;
 function summary(text) {
   const f = JSON.parse(text), name = [f.config_versions.at(-1).config.course.code, f.offering.batch, f.offering.semester].join(" ");
-  const twin = sheets.find(s => s.name === name), old = new Map((twin ? JSON.parse(twin.text).students : []).map(s => [s.id, JSON.stringify(bare(s))]));
+  const twin = sheets.find(s => s.name === name && !s.archived) ?? sheets.find(s => s.name === name), old = new Map((twin ? JSON.parse(twin.text).students : []).map(s => [s.id, JSON.stringify(bare(s))]));
   const n = {new: 0, changed: 0, unchanged: 0};
   for (const s of f.students) { n[!old.has(s.id) ? "new" : old.get(s.id) === JSON.stringify(bare(s)) ? "unchanged" : "changed"]++; old.delete(s.id); }
-  return {text, name, twin, n, only: old.size};
+  return {text, name, twin, n, only: old.size, covered: !!twin && !amount(newerIn(f, JSON.parse(twin.text)))};
 }
 
 function stored(x, s = student()) {
@@ -504,10 +556,11 @@ worker.onmessage = async ({data}) => {
     if (out.result) rows[out.result.id] = out.result;
     if (out.refused) note = cep((job.a.sid ? job.a.sid + " " + (job.a.p || "") + ": " : "") + out.refused);
     else if (out.text) {
-      if (job.op === "new") { sheet = {id: job.sheet, name: [job.a.code, job.a.batch, job.a.semester].join(" "), undo: []}; view = job.a.rows?.length ? "marks" : "students"; si = comp = 0; preview = null; if (job.a.from) note = "Setup copied from " + job.a.fromName + "."; }
+      if (job.op === "new") { showFolder(semName(job.a.semester)); sheet = {id: job.sheet, name: [job.a.code, job.a.batch, job.a.semester].join(" "), undo: []}; view = job.a.rows?.length ? "marks" : "students"; si = comp = 0; preview = null; if (job.a.from) note = "Setup copied from " + job.a.fromName + "."; }
       else if (job.inv) sheet.undo = sheet.undo.concat(job.inv === "file" ? {op: "file", text: sheet.text} : job.inv).slice(-20);
       if (job.op === "setup") { view = "marks"; draft = null; }
-      sheet.text = out.text; cf = parse(out.text); sheet.changed = Date.now(); sheet.name = sheetName();
+      if (job.op === "details") showFolder(semName(job.a.semester));   // so the sheet is still in sight on the list
+      sheet.text = out.text; cf = parse(out.text); sheet.changed = Date.now(); sheet.name = sheetName() + tail(sheet.name);
       if (["student", "drop", "details"].includes(job.op)) { view = !cf.students.length ? "students" : view === "list" ? "list" : "marks"; result = null; si = Math.max(0, Math.min(si, cf.students.length - 1)); }
       await tx("readwrite", s => s.put(sheet));
       navigator.storage?.persist?.();
@@ -693,8 +746,8 @@ function render() {
   if (view === "att") app.innerHTML = attView(bad);
   if (view === "class") app.innerHTML = classView(bad);
   if (view === "results") app.innerHTML = resView(bad);
-  if (view === "home") app.innerHTML = `<h2>Your sheets</h2><p class="mute">Build v24</p>${bad}` + (safe === false && sheets.length ? '<p class="mute">This browser has not promised to keep your data. Tap Backup after entering marks.</p>' : "") + sheets.map((s, i) => `<button class="wide" data-act="open" data-i="${i}">${esc(s.name)}<small data-where="${s.id}" style="display:block;font-weight:400;pointer-events:none"></small></button>`).join("") +
-    `<button class="wide go" data-act="new">New sheet</button>` + (local().length ? `<button class="wide" data-act="libout">Export library (${local().length} not on GitHub yet)</button>` : "") + (restore ? `<p><b>${esc(restore.name)}</b><br>New ${restore.n.new}, changed ${restore.n.changed}, unchanged ${restore.n.unchanged}, only on this phone ${restore.only}</p><p class="mute">${restore.twin ? "Compared with your sheet of the same name." : "No sheet here has this name."} Restoring adds a sheet and overwrites nothing.</p><div class="row"><button data-act="drop">Cancel</button><button class="go grow" data-act="restore">Restore</button></div>` : `<p>Restore a backup (.json)<input type="file" accept=".json"></p>`) + `<p class="mute" id="status"></p>`;
+  if (view === "home") app.innerHTML = `<h2>Your sheets</h2><p class="mute">Build v25</p>${bad}` + (safe === false && sheets.length ? '<p class="mute">This browser has not promised to keep your data. Tap Backup after entering marks.</p>' : "") + homeList() +
+    `<button class="wide go" data-act="new">New sheet</button>` + (local().length ? `<button class="wide" data-act="libout">Export library (${local().length} not on GitHub yet)</button>` : "") + (restore ? `<p><b>${esc(restore.name)}</b><br>New ${restore.n.new}, changed ${restore.n.changed}, unchanged ${restore.n.unchanged}, only on this phone ${restore.only}</p><p class="mute">${restore.twin ? "Compared with your sheet of the same name." : "No sheet here has this name."} Restoring adds a sheet and overwrites nothing.${restore.covered ? " It has no marks or attendance that yours lacks." : ""}</p><div class="row"><button data-act="drop">Cancel</button><button class="go grow" data-act="restore">Restore</button></div>` : `<p>Restore a backup (.json)<input type="file" accept=".json"></p>`) + `<p class="mute" id="status"></p>`;
   if (view === "stu") {
     const s = student();
     app.innerHTML = `<h2>Edit student</h2><div id="edit"><input name="id" value="${esc(s.id)}" placeholder="Student ID"><input name="name" value="${esc(s.name)}" placeholder="Name"><p><label><input type="checkbox" name="x" style="width:auto"${s.override?.value ? " checked" : ""}> Exempt from attendance (X)</label></p><p class="mute">X leaves the attendance marks out of the total.</p><div class="row"><button data-act="marks">Back</button><button class="go grow" data-act="savestu">Save</button></div><p><button data-act="gone">${sure ? `Tap again to remove ${esc(s.id)} and all their marks` : "Remove this student"}</button></p></div><p class="mute" id="status"></p>`;
@@ -702,7 +755,7 @@ function render() {
   if (view === "info") app.innerHTML = `<h2>Sheet details</h2><div id="edit">` + Object.entries({code: config().course.code, title: config().course.title, ...cf.offering}).filter(([k]) => k !== "course").map(([k, v]) => `<input name="${k}" value="${esc(v)}" placeholder="${k}">`).join("") + `<div class="row"><button data-act="marks">Back</button><button class="go grow" data-act="saveinfo">Save</button></div></div><p class="mute" id="status"></p>`;
   if (view === "new") form.teacher ??= TEACHER;
   if (view === "new") app.innerHTML = `<h2>New sheet</h2>${bad}` +
-    (sheets.length || library().length ? `<p>Copy setup from<select id="from" class="wide"><option value="">None (standard layout)</option>${[...sheets].sort((x, y) => x.name.localeCompare(y.name)).map(o => `<option value="${esc(o.id)}"${o.id === form.from ? " selected" : ""}>${esc(o.name)}</option>`).join("")}<optgroup label="Course library">${library().map((e, i) => `<option value="lib:${i}"${"lib:" + i === form.from ? " selected" : ""}>${esc(e.name)}</option>`).join("")}</optgroup></select>${form.from ? '<span class="mute">COs, items and weights come over. Students, classes, dates and marks do not.</span>' : ""}</p>` : "") +
+    (sheets.length || library().length ? `<p>Copy setup from<select id="from" class="wide"><option value="">None (standard layout)</option>${sheets.filter(o => !o.archived).sort((x, y) => x.name.localeCompare(y.name)).map(o => `<option value="${esc(o.id)}"${o.id === form.from ? " selected" : ""}>${esc(o.name)}</option>`).join("")}<optgroup label="Course library">${library().map((e, i) => `<option value="lib:${i}"${"lib:" + i === form.from ? " selected" : ""}>${esc(e.name)}</option>`).join("")}</optgroup></select>${form.from ? '<span class="mute">COs, items and weights come over. Students, classes, dates and marks do not.</span>' : ""}</p>` : "") +
     `<p>Fill from the portal file (.xls or .xlsx)<input type="file" accept=".xls,.xlsx"></p>` +
     (preview ? `<p><b>${preview.rows.length} students</b> found</p>` : "") + `<form id="form">` +
     [["code", "Course code, e.g. EEE313"], ["title", "Course title"], ["batch", "Batch"], ["semester", "Semester"], ["teacher", "Teacher"]]
@@ -826,6 +879,15 @@ const acts = {
     else type(k, true);
   },
   home: () => { commit(); if (saving()) return; view = "home"; note = ""; load(); },
+  folder: (open, name) => showFolder(name, !open),
+  arch: async i => {   // tuck a sheet away or bring it back; nothing is deleted
+    const s = await tx("readonly", t => t.get(sheets[i].id));
+    if (s.archived) delete s.archived; else s.archived = true;
+    s.changed = Date.now();
+    await tx("readwrite", t => t.put(s));
+    if (!s.archived) showFolder(folderOf(s));
+    await load();
+  },
   new: () => { if (saving()) return; preview = null; form = {}; view = "new"; note = ""; sheet = cf = null; queue = []; },
   open: async i => {
     if (saving()) return;
@@ -851,7 +913,7 @@ const acts = {
   saveinfo: () => {
     if (unsaved()) { note = "Wait a few seconds, then tap Save."; return; }
     const a = Object.fromEntries([...document.querySelectorAll("#edit input")].map(x => [x.name, x.value.trim()]));
-    if (sheets.some(s => s.id !== sheet.id && s.name === [a.code, a.batch, a.semester].join(" "))) { note = "Another sheet already has that code, batch and semester."; return; }
+    if (sheets.some(s => s.id !== sheet.id && !s.archived && s.name === [a.code, a.batch, a.semester].join(" "))) { note = "Another sheet already has that code, batch and semester."; return; }
     note = ""; add({op: "details", a, inv: "file"});
   },
   setup: () => { commit(); draft = ask = null; note = ""; view = "setup"; },
@@ -871,6 +933,7 @@ const acts = {
   restore: async () => {
     const name = restore.twin ? `${restore.name} (restored ${new Date().toLocaleString("en-GB")})` : restore.name;
     await tx("readwrite", s => s.put({id: crypto.randomUUID(), name, text: restore.text, undo: [], changed: Date.now()}));
+    showFolder(semName(JSON.parse(restore.text).offering.semester));
     restore = null; await load();
   },
   students: () => { commit(); preview = null; view = "students"; },
@@ -933,7 +996,7 @@ const acts = {
     const u = sheet.undo.pop();
     note = "Undone.";
     if (u.op === "file") {
-      sheet.text = u.text; cf = parse(u.text); si = 0; result = null; sheet.name = sheetName();
+      sheet.text = u.text; cf = parse(u.text); si = 0; result = null; sheet.name = sheetName() + tail(sheet.name);
       await tx("readwrite", s => s.put(sheet)); add({op: "open", a: {json: u.text}});
       if (view === "class" || view === "att") refresh();
       else if (view === "marks" && cf.students.length) look();
@@ -1079,13 +1142,30 @@ const box = (title, items, input) => new Promise(done => {
 });
 const ask = (t, type = "text", value) => box(t, [["OK", true]], [type, value]);
 const api = async (path, opt = {}) => { const r = await fetch(API + path, {...opt, headers: {Authorization: "Bearer " + token, ...opt.headers}}); if (!r.ok) throw Error("Drive error " + r.status); return r.json(); };
-const find = async q => (await api("drive/v3/files?pageSize=100&orderBy=createdTime desc&fields=files(id,name,description,appProperties)&q=" + encodeURIComponent(q + " and trashed=false"))).files;
-const get = id => api("drive/v3/files/" + id + "?alt=media");
-const folder = async () => {
-  const meta = {name: "EEE OBE Manager", mimeType: "application/vnd.google-apps.folder"};
-  const f = (await find(`name='${meta.name}' and mimeType='${meta.mimeType}'`)).at(-1);
-  return (f || await api("drive/v3/files", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(meta)})).id;
+const find = async q => {   // newest first, every page
+  let all = [], page = "";
+  do {
+    const r = await api("drive/v3/files?pageSize=100&orderBy=createdTime desc&fields=nextPageToken,files(id,name,description,appProperties,parents)&q=" + encodeURIComponent(q + " and trashed=false") + (page && "&pageToken=" + encodeURIComponent(page)));
+    all = all.concat(r.files); page = r.nextPageToken || "";
+  } while (page);
+  return all;
 };
+const get = id => api("drive/v3/files/" + id + "?alt=media");
+const DIR = "application/vnd.google-apps.folder", SYNC = "appProperties has { key='kind' and value='sync' }", ids = new Map();
+const json = (path, method, body) => api(path, {method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+const make = (name, parent) => json("drive/v3/files", "POST", {name, mimeType: DIR, ...(parent && {parents: [parent]})});
+const folder = async () => {
+  const name = "EEE OBE Manager";
+  return ((await find(`name='${name}' and mimeType='${DIR}'`)).at(-1) || await make(name)).id;
+};
+const quote = t => "'" + t.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
+const inside = async (parent, name) => {   // the folder of that name in parent (the oldest), made if missing
+  const key = parent + "/" + name;
+  if (!ids.has(key)) ids.set(key, ((await find(`name=${quote(name)} and mimeType='${DIR}' and '${parent}' in parents`)).at(-1) || await make(name, parent)).id);
+  return ids.get(key);
+};
+const move = (f, to) => json(`drive/v3/files/${f.id}?addParents=${to}&removeParents=${f.parents.join(",")}`, "PATCH", {});
+const bySheet = files => new Map(files.map(f => [f.appProperties.sid, f]));   // newest first in, so the oldest file of a sheet wins
 const send = (meta, text, id) => {
   const B = "obe" + Date.now(), part = s => `--${B}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${s}\r\n`;
   return api("upload/drive/v3/files" + (id ? "/" + id : "") + "?uploadType=multipart", {method: id ? "PATCH" : "POST", headers: {"Content-Type": "multipart/related; boundary=" + B},
@@ -1127,13 +1207,13 @@ const save = async () => {
   localStorage.setItem("device", device);
   const dir = await folder(), kf = (await find(`name='key.json' and '${dir}' in parents`)).at(-1);
   if (!(kf ? await unlock(await get(kf.id)) : await create(dir))) return;
-  const origin = {device, saved: new Date().toLocaleString("en-GB"), site: location.origin, build: "v24", revision: JSON.parse(text).revision};
-  await upload(`${name} · ${device} · ${origin.saved}.obe`, dir, `Saved by ${device}, ${origin.saved}, app v24, revision ${origin.revision}, from ${origin.site}`,
+  const origin = {device, saved: new Date().toLocaleString("en-GB"), site: location.origin, build: "v25", revision: JSON.parse(text).revision};
+  await upload(`${name} · ${device} · ${origin.saved}.obe`, await inside(dir, "Dated copies"), `Saved by ${device}, ${origin.saved}, app v25, revision ${origin.revision}, from ${origin.site}`,
     JSON.stringify({format: "obe-drive", origin, keys, data: await seal(master, new TextEncoder().encode(text))}));
   alert("Saved to Drive as a dated backup copy. It does not sync.");
 };
 const open = async () => {
-  const files = (await find(`'${await folder()}' in parents`)).filter(f => f.name.endsWith(".obe"));
+  const files = (await find(`mimeType != '${DIR}'`)).filter(f => f.name.endsWith(".obe"));
   const id = await box(files.length ? "Dated backup copies, newest first (not the synced file)" : "No copies in Drive yet", files.map(f => [f.name, f.id]));
   if (!id) return;
   const o = await get(id);
@@ -1148,10 +1228,10 @@ const signIn = then => {
     callback: r => { if (r.error) return alert(r.error); token = r.access_token; until = Date.now() + (r.expires_in - 60) * 1000; then(); },
     error_callback: e => alert("Sign-in failed: " + e.type)}).requestAccessToken();
 };
-let on = false, checked = 0; const held = new Set();
+let on = false, checked = 0, tidy = false; const held = new Set(), waiting = new Set(), tidied = new Map();
 const device = () => localStorage.getItem("device") || "this device";
 const enc = t => seal(master, new TextEncoder().encode(t));
-const pack = s => JSON.stringify({name: s.name, text: s.text, plan: localStorage.getItem("plan:" + s.id), printed: localStorage.getItem("printed:" + s.id)});
+const pack = s => JSON.stringify({name: s.name, text: s.text, plan: localStorage.getItem("plan:" + s.id), printed: localStorage.getItem("printed:" + s.id), archived: s.archived || undefined});   // unarchived packs exactly as before
 const hash = async t => b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)));
 const mark = (id, h) => localStorage.setItem("synced:" + id, h);
 const pull = async f => {
@@ -1162,15 +1242,15 @@ const pull = async f => {
 const push = async (dir, s, f) => {
   if (f && (await api(`drive/v3/files/${f.id}?fields=appProperties`)).appProperties.hash !== f.appProperties.hash) return;
   const p = pack(s), h = await hash(p), meta = {name: s.name + ".sync", description: `changed on ${device()}, ${new Date().toLocaleString("en-GB")}`, appProperties: {kind: "sync", sid: s.id, hash: h}};
-  await send(f ? meta : {...meta, parents: [dir]}, JSON.stringify({format: "obe-sync", keys, data: await enc(p)}), f?.id);
+  await send(f ? meta : {...meta, parents: [await inside(dir, folderOf(s))]}, JSON.stringify({format: "obe-sync", keys, data: await enc(p)}), f?.id);
   mark(s.id, h); localStorage.setItem("remote:" + s.id, h); localStorage.setItem("from:" + s.id, meta.description);
 };
-const keep = async (dir, name, who, text) => upload(`${name} · kept from ${who} · ${new Date().toLocaleString("en-GB")}.obe`, dir, "Kept after a sync choice", JSON.stringify({format: "obe-drive", keys, data: await enc(text)}));
+const keep = async (dir, name, who, text) => upload(`${name} · kept from ${who} · ${new Date().toLocaleString("en-GB")}.obe`, await inside(dir, "Dated copies"), "Kept after a sync choice", JSON.stringify({format: "obe-drive", keys, data: await enc(text)}));
 const openNow = id => sheet?.id === id && view !== "home";
 const apply = async (id, p) => {
   const here = openNow(id);
   if (here && (queue.length || busy || !["marks", "class", "att", "results"].includes(view) || (sel && buf !== String(stored(sel))))) return;
-  const s = {id, name: p.name, text: p.text, undo: [], changed: Date.now()};
+  const s = {id, name: p.name, text: p.text, undo: [], changed: Date.now(), ...(p.archived && {archived: true})};
   await tx("readwrite", t => t.put(s));
   for (const k of ["plan", "printed"]) p[k] == null ? localStorage.removeItem(k + ":" + id) : localStorage.setItem(k + ":" + id, p[k]);
   mark(id, await hash(pack(s)));
@@ -1180,6 +1260,7 @@ const apply = async (id, p) => {
 const adopt = async (s, id) => {   // the same sheet under another id: take the Drive one
   for (const k of ["plan", "printed", "at"]) { const v = localStorage.getItem(k + ":" + s.id); if (v != null) localStorage.setItem(k + ":" + id, v); }
   const old = s.id; s.id = id; await tx("readwrite", t => { t.put(s); return t.delete(old); });
+  if (view === "home") await load();   // the list must not keep the old id
 };
 const paint = t => { if (on) bar.lastChild.textContent = Date.now() < until ? t : "Reconnect Drive"; };
 const sync = () => navigator.locks.request("obe-sync", {ifAvailable: true}, async free => {
@@ -1187,17 +1268,23 @@ const sync = () => navigator.locks.request("obe-sync", {ifAvailable: true}, asyn
   if (Date.now() >= until) return paint();
   if (document.querySelector("dialog") || unsaved()) return;
   try {
-    const dir = await folder(), files = await find(`'${dir}' in parents and appProperties has { key='kind' and value='sync' }`);
-    const remote = new Map(files.map(f => [f.appProperties.sid, f]));
-    for (const f of files) { localStorage.setItem("remote:" + f.appProperties.sid, f.appProperties.hash); localStorage.setItem("from:" + f.appProperties.sid, f.description); }
+    ids.clear(); waiting.clear();
+    const dir = await folder(), files = await find(SYNC), remote = bySheet(files);
+    for (const f of remote.values()) { localStorage.setItem("remote:" + f.appProperties.sid, f.appProperties.hash); localStorage.setItem("from:" + f.appProperties.sid, f.description); }
     const local = await tx("readonly", t => t.getAll()), have = new Set(local.map(s => s.id));
     for (const s of local) {
       if ((localStorage.getItem("queue:" + s.id) || "[]") !== "[]") continue;   // marks still waiting for Python
       let f = remote.get(s.id);
-      const last = localStorage.getItem("synced:" + s.id);
+      let last = localStorage.getItem("synced:" + s.id);
+      // last synced with a second file of this sheet (an old version running elsewhere): ask, do not overwrite
+      if (f && last !== f.appProperties.hash && files.some(g => g !== f && g.appProperties.sid === s.id && g.appProperties.hash === last)) last = null;
       if (!f && !last) {
-        const twin = files.find(g => g.name === s.name + ".sync" && !have.has(g.appProperties.sid));
-        if (twin) { if (openNow(s.id)) continue; await adopt(s, twin.appProperties.sid); have.add(s.id); f = twin; }
+        const twin = [...remote.values()].find(g => g.name === s.name + ".sync" && !have.has(g.appProperties.sid));
+        if (twin) {
+          // open now: join later, and do not download it meanwhile as a second sheet
+          if (openNow(s.id)) { waiting.add(s.id); have.add(twin.appProperties.sid); continue; }
+          await adopt(s, twin.appProperties.sid); have.add(s.id); f = twin;
+        }
       }
       const h = await hash(pack(s)), r = f?.appProperties.hash;
       if (!f) await push(dir, s);
@@ -1212,6 +1299,15 @@ const sync = () => navigator.locks.request("obe-sync", {ifAvailable: true}, asyn
       }
     }
     for (const [sid, f] of remote) if (!have.has(sid)) await apply(sid, await pull(f));
+    // each file into its semester (or Archive) folder, once this device and Drive agree on it
+    for (const s of await tx("readonly", t => t.getAll())) {
+      const f = remote.get(s.id), h = localStorage.getItem("synced:" + s.id);
+      if (!f?.parents || (!tidy && f.parents[0] === dir) || tidied.get(s.id) === h) continue;
+      if (h !== localStorage.getItem("remote:" + s.id) || h !== await hash(pack(s))) continue;
+      const to = await inside(dir, folderOf(s));
+      if (f.parents[0] !== to) await move(f, to);
+      tidied.set(s.id, h);
+    }
     checked = Date.now(); paint(held.size ? "Tap to choose a version" : "Synced ✓ " + new Date().toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"}));
   } catch (e) { console.warn(e); if (/401/.test(e.message)) until = 0; paint("Not synced, will retry"); }
 });
@@ -1219,11 +1315,18 @@ const connect = async () => {
   if (!localStorage.getItem("device")) { const d = await ask("Name this device (for example Phone Brave)"); if (d) localStorage.setItem("device", d); }
   const dir = await folder(), kf = (await find(`name='key.json' and '${dir}' in parents`)).at(-1);
   if (!(kf ? await unlock(await get(kf.id)) : await create(dir))) return;
+  ids.clear(); tidied.clear();
+  const copies = (await find(`'${dir}' in parents`)).filter(f => f.name.endsWith(".obe"));
+  if (copies.length || [...bySheet(await find(SYNC)).values()].some(f => f.parents?.[0] === dir)) {
+    tidy = await box("Move the files already in Drive into semester folders? First close or reload this app on your other devices, so the old version is not running there.", [["Move them", "yes"], ["Not yet", "no"]]) === "yes";
+    if (tidy && copies.length) { const to = await inside(dir, "Dated copies"); for (const f of copies) await move(f, to); }
+  }
   on = true; held.clear(); await sync();
 };
 const where = async s => {
   const k = n => localStorage.getItem(n + ":" + s.id), last = k("synced"), rem = k("remote"), from = k("from");
   const live = on && Date.now() < until && navigator.onLine, by = from ? ` Last upload: ${from.replace("changed on ", "")}.` : "";
+  if (waiting.has(s.id)) return "🔗 Drive already has this sheet. Tap ⌂ Home to join the two.";
   if (held.has(s.id)) return "⚠️ This device and Drive differ. Tap the Drive button to choose." + by;
   if ((k("queue") || "[]") !== "[]") return "⬆️ Marks still saving on this device. Not in Drive yet.";
   if (!last) return "📱 Only on this device. Not in Drive yet.";
@@ -1238,7 +1341,7 @@ setInterval(async () => {
   const all = await tx("readonly", t => t.getAll());
   for (const el of document.querySelectorAll("[data-where]")) { const s = all.find(x => String(x.id) === el.dataset.where); if (s) put(el, await where(s)); }
   const s = view !== "home" && all.find(x => x.id === sheet?.id);
-  put(top_, s ? `${s.name}, this device's copy. ${await where(s)}` : "You always work on the copy saved on this device. Sync keeps one matching file per sheet in the Drive folder “EEE OBE Manager”.");
+  put(top_, s ? `${s.name}, this device's copy. ${await where(s)}` : "You always work on the copy saved on this device. Sync keeps one matching file per sheet in the Drive folder “EEE OBE Manager”, by semester.");
 }, 1500);
 setInterval(sync, 8000); addEventListener("online", sync); document.addEventListener("visibilitychange", sync);
 const bar = document.body.appendChild(document.createElement("div"));
